@@ -81,6 +81,7 @@ export const inject = [
   'webServer',
   'connection',
   'connection.authentication',
+  'credentials',
   'tools',
 ]
 
@@ -279,6 +280,25 @@ export function apply(ctx, config) {
   //     were disabled while the kind was missing come back to life.
   const sourceKindsService = {
     sdk,
+    /**
+     * Resolve a named credential on behalf of a third-party adapter.
+     *
+     * Cordis restricts property reads on a plugin's fiber to its `inject`
+     * list, so an adapter cannot read `ctx.credentials` or `ctx.root`
+     * itself. Core declares `credentials` and forwards the lookup here.
+     *
+     * @param {string} key - credential name
+     * @returns {Promise<string | null>} the value, or null when unavailable
+     */
+    async resolveCredential(key) {
+      try {
+        const record = await ctx.credentials?.resolve?.(key)
+        const value = record?.value ?? record
+        return typeof value === 'string' && value.trim() !== '' ? value.trim() : null
+      } catch {
+        return null
+      }
+    },
     registerKind(spec) {
       const dispose = sourceKindRegistry.register(spec)
       void refreshScheduler()

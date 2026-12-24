@@ -363,13 +363,14 @@ test('a polled event opens a flow through the assembly', async (t) => {
   }
 })
 
-test('the assembly keeps the five injected services', async () => {
+test('the assembly keeps the injected services', async () => {
   const module = await import('../index.js')
   assert.deepEqual(module.inject, [
     'webhookRuntime',
     'webServer',
     'connection',
     'connection.authentication',
+    'credentials',
     'tools',
   ])
 })
