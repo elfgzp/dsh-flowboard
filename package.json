@@ -1,6 +1,6 @@
 {
   "name": "dsh-flowboard",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "事件驱动的工作流调度面板 for DeepSeek Harness：一次事件 = 一个 DSH 原生会话",
   "type": "module",
   "license": "MIT",
@@ -34,7 +34,10 @@
     "locale/*.json",
     "icon.svg",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "src/",
+    "flows/",
+    "docs/"
   ],
   "engines": {
     "node": "^22.19.0 || >=24.0.0",

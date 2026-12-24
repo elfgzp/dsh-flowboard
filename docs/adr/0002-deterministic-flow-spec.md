@@ -54,6 +54,9 @@
 | `once` | 否 | 为 `true` 时，本轮次内该步已通过则跳过，直接走它的 `on_pass` |
 | `timeout` | 否 | 单步超时时长 |
 | `prompt_file` / `prompt` | 否（二选一） | 步骤级提示词：外置文件或内联正文 |
+| `agent_preset` | 否 | 步骤的 Agent 预设，覆盖事件级同名值，缺省 `standard` |
+| `permission_preset` | 否 | 步骤的权限档位，覆盖事件级同名值，缺省 `read-only` |
+| `workspace_path` | 否 | 步骤的工作目录（绝对路径），覆盖事件级同名值 |
 
 `prompt_file` 相对流程定义目录解析，禁止路径穿越；加载时校验文件存在、可读、非空。
 
