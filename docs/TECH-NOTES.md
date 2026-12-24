@@ -127,3 +127,130 @@ curl -s -b "$HOME/c.txt" -X POST http://127.0.0.1:52121/api/session/list \
 ```
 TypeError: credential key "MINIMAX_CN_API_KEY" must be "<scope>/<id>"
 ```
+
+## 隔离实例的搭建与验收（devcloud）
+
+这一节记录**在一台与开发机隔离的 Linux 机器上**搭一个独立的 DSH 实例、
+把插件装进去、跑通真实行为的完整命令。
+
+> **命令里没有真实主机名、真实内网 IP、真实用户目录，也没有固定端口。**
+> 下面的 `$HOME` / `$DSH_HOME` / `$PORT` / `$NODEBIN` 都是占位符，
+> 每次按当次环境实际探测结果填。所有路径都写在 Harness home 之下，
+> 测完整个目录删掉即可。
+
+### 1. 变量与目录
+
+```sh
+# 一次装插件，三步缺一不可：a) pnpm add；b) 登记进 bundles；c) 补 patch 行。
+# 主机名、用户目录、端口都按当次环境探测，不写死。
+
+NODEBIN="$HOME/.nvm/versions/node/v24.22.3/bin"   # 见下面的「坑 ①」
+DSH="$NODEBIN/dsh"
+export DSH_HOME="$HOME/dsh-home-flowboard"        # 隔离 home，不碰开发机
+PORT=<一个冷门端口>                               # 先探测占用，不要用别人在用的端口
+
+mkdir -p "$DSH_HOME/profiles/isolated"
+```
+
+隔离 profile 的 `package.json` 至少要有：
+
+```json
+{
+  "name": "dsh-profile-isolated",
+  "private": true,
+  "dependencies": {},
+  "dsh": { "profile": { "bundles": ["@deepseek-ai/dsh-base"] } }
+}
+```
+
+### 2. 装插件（a / b / c 三步）
+
+```sh
+cd "$DSH_HOME/profiles/isolated"
+
+# a) 装包
+"$NODEBIN/pnpm" add "link:$HOME/<工作目录>/dsh-flowboard"
+
+# b) 登记进 bundles —— 只 pnpm add 不会生效，必须显式登记
+node -e '
+const fs = require("fs")
+const p = JSON.parse(fs.readFileSync("package.json", "utf8"))
+for (const n of ["dsh-flowboard", "@deepseek-ai/dsh-webhook"]) {
+  if (!p.dsh.profile.bundles.includes(n)) p.dsh.profile.bundles.push(n)
+}
+fs.writeFileSync("package.json", JSON.stringify(p, null, 2))
+'
+
+# c) dsh-webhook 没有 dsh.bundle，必须手写一行 insert，否则它不会成为 profile 层
+cat >> cordis.patch.yml <<'YAML'
+- insert:
+    - id: webhook-runtime
+      name: '@deepseek-ai/dsh-webhook'
+YAML
+```
+
+### 3. 三段验证
+
+```sh
+# ① 静态：组合里有它，且 patch 没报错
+"$NODEBIN/node" "$DSH" --profile isolated --dump-config > "$DSH_HOME/dump.yaml" 2> "$DSH_HOME/dump.err"
+echo "exit=$?"                                     # 必须 0
+grep -n -A3 "dsh-flowboard" "$DSH_HOME/dump.yaml"  # 必须能看到条目
+grep -v '^$' "$DSH_HOME/dump.err"                  # 必须为空
+
+# ② 起服务：进程真起来，端口真能连
+"$NODEBIN/node" "$DSH" --profile isolated --port "$PORT" \
+  > "$DSH_HOME/srv.out" 2> "$DSH_HOME/srv.err" &
+SRV=$!
+sleep 25
+curl -s -o /dev/null -w "code=%{http_code}\n" --max-time 5 "http://127.0.0.1:$PORT/"
+tail -20 "$DSH_HOME/srv.out" "$DSH_HOME/srv.err"
+grep -n "did not activate" "$DSH_HOME/srv.err"     # 必须没有这一行
+```
+
+`--profile` 之后**不要**再写 `web`（会报 `too many arguments`）；profile 名已经
+决定加载哪个 app。HTTP 状态码 401 / 200 都算服务活着，`000` 算不通。
+**服务起来了不等于插件好了**：`did not activate` 只出现在 stderr，不看就会漏。
+
+### 4. 真实行为
+
+```sh
+# 换 cookie：启动 token 只用来换 cookie，之后所有请求都带 cookie
+TOK=$(grep -o 'http://127.0.0.1:[0-9]*/?token=[A-Za-z0-9_-]*' "$DSH_HOME/instance.log" | tail -1 | sed 's/.*token=//')
+curl -s -c "$DSH_HOME/c.txt" -o /dev/null "http://127.0.0.1:$PORT/?token=$TOK"
+
+# 面板 API
+curl -s -b "$DSH_HOME/c.txt" "http://127.0.0.1:$PORT/flowboard/api/sources"
+curl -s -b "$DSH_HOME/c.txt" "http://127.0.0.1:$PORT/flowboard/api/flows"
+curl -s -b "$DSH_HOME/c.txt" "http://127.0.0.1:$PORT/flowboard/api/deliveries"
+
+# 账本与审计（隔离 home 里的真实落点）
+cat "$DSH_HOME/data/flowboard/state.json"
+tail -20 "$DSH_HOME/state/flowboard/audit.jsonl"
+```
+
+### 5. 收工清理
+
+```sh
+kill "$SRV" 2>/dev/null
+rm -rf "$DSH_HOME"
+```
+
+### 坑
+
+- **① `node` 必须是 v24.22.3，`pnpm` 不在它的 PATH 里。**
+  该版本目录里没有 `pnpm` 可执行文件，直接 `pnpm add` 会 `command not found`。
+  用 corepack 提供的 pnpm：`corepack pnpm add ...`；若 corepack 也没有，
+  就从另一个带 pnpm 的 node 版本目录取同一个 pnpm。
+- **② `ERR_PNPM_IGNORED_BUILDS`：依赖的构建脚本被 pnpm 拦下了。**
+  pnpm 10+ 默认不跑依赖的安装脚本，被拦下时安装会报错。要放行就在
+  `pnpm-workspace.yaml` 里写 `allowBuilds`，把要跑脚本的包名列出来并置 `true`。
+- **③ `dsh-webhook` 没有 `dsh.bundle` 字段，`pnpm add` 之后它只是一个普通依赖，
+  不会自动成为 profile 层。** 必须手写上面第 2 步 c) 的 `insert:` 行，
+  否则插件因为缺 `webhookRuntime` 而**整只不激活**——而且症状是
+  「面板 API 恒 503」，报错文案离根因很远。
+- **④ 只做 a) 不做 b) 最容易被误判成「装了没反应」**：
+  `--dump-config` 里根本没有这个插件，说明它没进 profile 层。
+- **⑤ 端口与 host 要自己探测**：上面的 `127.0.0.1:$PORT` 只绑回环，
+  换机器时不要写别人的内网地址。
+

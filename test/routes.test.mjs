@@ -16,6 +16,9 @@
  */
 
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import test from 'node:test'
 import { Readable } from 'node:stream'
 
@@ -150,16 +153,32 @@ function fakeConnection(options = {}) {
  *
  * @param {object} [options] - the behaviour
  * @param {object} [options.outcome] - the outcome `handleEvent` answers with
+ * @param {object} [options.retryOutcome] - the outcome `retryFlow` answers with
  * @returns {object} the fake executor
  */
 function fakeExecutor(options = {}) {
   const events = []
+  const retries = []
   const flowRecords = options.flowRecords ?? []
   return {
     events,
+    retries,
     async handleEvent(event) {
       events.push(event)
       return options.outcome ?? { status: 'started', flowId: 'flow-1', step: 'review', runToken: 'fb-0123456789abcdef' }
+    },
+    async retryFlow(flowId) {
+      retries.push(flowId)
+      return (
+        options.retryOutcome ?? {
+          ok: true,
+          flowId,
+          step: 'review',
+          round: 2,
+          runToken: 'fb-0123456789abcdef',
+          sessionId: null,
+        }
+      )
     },
     getFlowRecords() {
       return flowRecords
@@ -260,6 +279,10 @@ function createFixture(options = {}) {
     flows: options.flows ?? new Map([[SPEC.name, SPEC]]),
     ingestToken: token,
     logger,
+    sourcesConfig: options.sourcesConfig,
+    sourcesConfigDir: options.sourcesConfigDir,
+    probeHttpPoll: options.probeHttpPoll,
+    probeFsWatch: options.probeFsWatch,
   })
 
   const api = routes.find((route) => route.path === API_PREFIX)
@@ -289,6 +312,7 @@ function createFixture(options = {}) {
     logger,
     connection,
     webServer,
+    store: options.store,
     call,
   }
 }
@@ -589,27 +613,160 @@ test('GET /flows falls back to the store when the executor hides the records', a
  * POST /flows/:id/retry
  * -------------------------------------------------------------------------- */
 
-test('POST /flows/:id/retry answers 501 with a clear reason', async () => {
+test('POST /flows/:id/retry answers 200 with the new round', async () => {
   const { api, call } = createFixture()
 
   const response = await call(api, fakeRequest('POST', `${API_PREFIX}/flows/flow-9/retry`))
 
-  assert.equal(response.status, 501)
+  assert.equal(response.status, 200)
   const body = response.json()
-  assert.equal(body.ok, false)
-  assert.equal(body.error.code, 'not_implemented')
-  assert.match(body.error.message, /P2/)
-  assert.match(body.error.message, /flow-9/)
+  assert.equal(body.ok, true)
+  assert.equal(body.data.flowId, 'flow-9')
+  assert.equal(body.data.step, 'review')
+  assert.equal(body.data.round, 2)
+  assert.equal(body.data.runToken, 'fb-0123456789abcdef')
 })
 
-test('POST /flows/:id/retry never touches the ledger', async () => {
+test('POST /flows/:id/retry reaches the executor and opens no new flow', async () => {
   const executor = fakeExecutor()
   const { api, call } = createFixture({ executor })
 
   const response = await call(api, fakeRequest('POST', `${API_PREFIX}/flows/flow-9/retry`))
 
-  assert.equal(response.status, 501)
+  assert.equal(response.status, 200)
+  assert.deepEqual(executor.retries, ['flow-9'])
   assert.equal(executor.events.length, 0)
+})
+
+test('POST /flows/:id/retry answers 404 for an unknown flow', async () => {
+  const executor = fakeExecutor({
+    retryOutcome: { ok: false, code: 'unknown_flow', detail: 'no flow carries the id "flow-9"' },
+  })
+  const { api, call } = createFixture({ executor })
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/flows/flow-9/retry`))
+
+  assert.equal(response.status, 404)
+  const body = response.json()
+  assert.equal(body.ok, false)
+  assert.equal(body.error.code, 'unknown_flow')
+})
+
+test('POST /flows/:id/retry answers 409 with flow_busy', async () => {
+  const executor = fakeExecutor({
+    retryOutcome: { ok: false, code: 'flow_busy', detail: 'flow "flow-9" is still running' },
+  })
+  const { api, call } = createFixture({ executor })
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/flows/flow-9/retry`))
+
+  assert.equal(response.status, 409)
+  const body = response.json()
+  assert.equal(body.ok, false)
+  assert.equal(body.error.code, 'flow_busy')
+})
+
+test('POST /flows/:id/retry answers 409 with flow_not_retryable', async () => {
+  const executor = fakeExecutor({
+    retryOutcome: { ok: false, code: 'flow_not_retryable', detail: 'flow "flow-9" is done' },
+  })
+  const { api, call } = createFixture({ executor })
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/flows/flow-9/retry`))
+
+  assert.equal(response.status, 409)
+  const body = response.json()
+  assert.equal(body.ok, false)
+  assert.equal(body.error.code, 'flow_not_retryable')
+})
+
+test('POST /flows/:id/retry refuses a request the connection does not admit', async () => {
+  const executor = fakeExecutor()
+  const { api, call } = createFixture({
+    executor,
+    connection: fakeConnection({ admit: { rejection: 401 } }),
+  })
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/flows/flow-9/retry`))
+
+  assert.equal(response.status, 401)
+  assert.equal(response.json().error.code, 'unauthorized')
+  assert.equal(executor.retries.length, 0)
+})
+
+test('POST /flows/:id/retry refuses an untrusted origin with 403', async () => {
+  const executor = fakeExecutor()
+  const { api, call } = createFixture({
+    executor,
+    connection: fakeConnection({ admit: { rejection: 403 } }),
+  })
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/flows/flow-9/retry`))
+
+  assert.equal(response.status, 403)
+  assert.equal(response.json().error.code, 'forbidden')
+  assert.equal(executor.retries.length, 0)
+})
+
+test('POST /flows/:id/retry refuses a caller that is not the owner', async () => {
+  const executor = fakeExecutor()
+  const { api, call } = createFixture({
+    executor,
+    connection: fakeConnection({ admit: { peer: { principal: { kind: 'share-viewer' } } } }),
+  })
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/flows/flow-9/retry`))
+
+  assert.equal(response.status, 403)
+  assert.equal(response.json().error.code, 'forbidden')
+  // The executor was never asked: an agent may not retry a flow.
+  assert.equal(executor.retries.length, 0)
+})
+
+test('POST /flows/:id/retry refuses an admitted request with no owner', async () => {
+  const executor = fakeExecutor()
+  const { api, call } = createFixture({
+    executor,
+    connection: fakeConnection({ admit: { peer: {} } }),
+  })
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/flows/flow-9/retry`))
+
+  assert.equal(response.status, 403)
+  assert.equal(executor.retries.length, 0)
+})
+
+test('POST /flows/:id/retry answers 501 when the executor carries no retryFlow', async () => {
+  const executor = fakeExecutor()
+  delete executor.retryFlow
+  const { api, call } = createFixture({ executor })
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/flows/flow-9/retry`))
+
+  assert.equal(response.status, 501)
+  assert.equal(response.json().error.code, 'not_implemented')
+})
+
+test('POST /flows/:id/retry answers 500 when the executor throws', async () => {
+  const executor = fakeExecutor()
+  executor.retryFlow = async () => {
+    throw new Error('the ledger is broken')
+  }
+  const { api, call } = createFixture({ executor })
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/flows/flow-9/retry`))
+
+  assert.equal(response.status, 500)
+  assert.equal(response.json().error.code, 'internal_error')
+})
+
+test('the retry endpoint accepts POST only', async () => {
+  const { api, call } = createFixture()
+
+  const response = await call(api, fakeRequest('GET', `${API_PREFIX}/flows/flow-9/retry`))
+
+  assert.equal(response.status, 405)
+  assert.equal(response.headers.allow, 'POST')
 })
 
 /* -------------------------------------------------------------------------- *
@@ -910,4 +1067,836 @@ test('the ingress refuses a method other than POST', async () => {
 
   assert.equal(response.status, 405)
   assert.equal(response.headers.allow, 'POST')
+})
+
+/* -------------------------------------------------------------------------- *
+ * The source management endpoints (P2-1)
+ * -------------------------------------------------------------------------- */
+
+/**
+ * Build a fixture over a temporary sources configuration directory.
+ *
+ * @param {import('node:test').TestContext} t - the test context
+ * @param {object} [options] - the overrides
+ * @returns {object} the fixture, with a `dir` holding the configuration
+ */
+function createConfigFixture(t, options = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-flowboard-routes-'))
+  t.after(() => {
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  const fixture = createFixture({ ...options, sourcesConfigDir: dir })
+  return { ...fixture, dir }
+}
+
+/**
+ * Write a sources configuration file by hand.
+ *
+ * @param {string} dir - the configuration directory
+ * @param {unknown} content - the file content
+ * @returns {void}
+ */
+function writeConfig(dir, content) {
+  fs.writeFileSync(path.join(dir, 'sources.json'), content)
+}
+
+/**
+ * A complete, valid `http-poll` definition.
+ *
+ * The adapter requires a `subjectKind` and a `workspacePath`; a definition
+ * without them is refused by the adapter's normalizer.
+ *
+ * @type {object}
+ */
+const VALID_POLL = {
+  id: 'src-1',
+  kind: 'http-poll',
+  label: 'Build',
+  enabled: true,
+  url: 'http://example.com/',
+  subjectKind: 'ticket',
+  workspacePath: '/tmp/flowboard-workspace',
+}
+
+test('GET /sources reads the configuration when there is one', async (t) => {
+  const { api, call, dir } = createConfigFixture(t)
+
+  const response = await call(api, fakeRequest('GET', `${API_PREFIX}/sources`))
+
+  assert.equal(response.status, 200)
+  const body = response.json()
+  assert.equal(body.ok, true)
+  assert.deepEqual(
+    body.data.map((entry) => entry.id),
+    [MANUAL_SOURCE_ID, LOOPBACK_SOURCE_ID],
+  )
+  assert.equal(body.data[0].kind, 'manual')
+  assert.equal(body.data[0].enabled, true)
+  assert.equal(dir !== '', true)
+})
+
+test('GET /sources shows a source the user added to the file', async (t) => {
+  const { api, call, dir } = createConfigFixture(t)
+  writeConfig(
+    dir,
+    JSON.stringify({
+      version: 1,
+      sources: [
+        {
+          id: 'src-1',
+          kind: 'http-poll',
+          label: 'Build server',
+          enabled: true,
+          url: 'http://example.com/hooks',
+          intervalMs: 30000,
+          subjectKind: 'ticket',
+          workspacePath: '/tmp/flowboard-workspace',
+        },
+      ],
+    }),
+  )
+
+  const response = await call(api, fakeRequest('GET', `${API_PREFIX}/sources`))
+
+  const body = response.json()
+  const source = body.data.find((entry) => entry.id === 'src-1')
+  assert.ok(source !== undefined)
+  assert.equal(source.kind, 'http-poll')
+  assert.equal(source.label, 'Build server')
+  assert.equal(source.error, undefined)
+})
+
+test('GET /sources carries the reason a source is broken', async (t) => {
+  const { api, call, dir } = createConfigFixture(t)
+  writeConfig(
+    dir,
+    JSON.stringify({
+      version: 1,
+      sources: [{ id: 'src-1', kind: 'http-poll', label: 'Broken', enabled: true, url: 'http://example.com/', retries: 3 }],
+    }),
+  )
+
+  const response = await call(api, fakeRequest('GET', `${API_PREFIX}/sources`))
+
+  const source = response.json().data.find((entry) => entry.id === 'src-1')
+  assert.ok(source !== undefined)
+  assert.equal(source.enabled, false)
+  assert.match(source.error, /retries/)
+})
+
+test('GET /sources keeps the panel usable when the file is corrupt', async (t) => {
+  const { api, call, dir } = createConfigFixture(t)
+  writeConfig(dir, '{ this is not json')
+
+  const response = await call(api, fakeRequest('GET', `${API_PREFIX}/sources`))
+
+  assert.equal(response.status, 200)
+  const body = response.json()
+  assert.equal(body.ok, true)
+  assert.deepEqual(
+    body.data.map((entry) => entry.id),
+    [MANUAL_SOURCE_ID, LOOPBACK_SOURCE_ID],
+  )
+})
+
+test('POST /sources creates a source and writes it to the file', async (t) => {
+  const { api, call, dir } = createConfigFixture(t)
+
+  const response = await call(
+    api,
+    fakeRequest('POST', `${API_PREFIX}/sources`, {
+      body: {
+        id: 'src-1',
+        kind: 'http-poll',
+        label: 'Build server',
+        url: 'http://example.com/hooks',
+        intervalMs: 30000,
+        subjectKind: 'ticket',
+        workspacePath: '/tmp/flowboard-workspace',
+      },
+    }),
+  )
+
+  assert.equal(response.status, 201)
+  assert.equal(response.json().data.id, 'src-1')
+
+  const raw = fs.readFileSync(path.join(dir, 'sources.json'), 'utf8')
+  assert.ok(raw.includes('src-1'))
+  assert.equal(JSON.parse(raw).version, 1)
+})
+
+test('POST /sources refuses a definition with an unknown field', async (t) => {
+  const { api, call, dir } = createConfigFixture(t)
+
+  const response = await call(
+    api,
+    fakeRequest('POST', `${API_PREFIX}/sources`, {
+      body: { id: 'src-1', kind: 'http-poll', url: 'http://example.com/', retries: 3 },
+    }),
+  )
+
+  assert.equal(response.status, 400)
+  assert.equal(response.json().error.code, 'invalid_request')
+  assert.match(response.json().error.message, /retries/)
+  // Nothing was written.
+  assert.equal(fs.existsSync(path.join(dir, 'sources.json')), false)
+})
+
+test('POST /sources refuses a definition that holds a literal secret', async (t) => {
+  const { api, call, dir } = createConfigFixture(t)
+
+  const response = await call(
+    api,
+    fakeRequest('POST', `${API_PREFIX}/sources`, {
+      body: { id: 'src-1', kind: 'http-poll', url: 'http://example.com/', token: 'super-secret-value' },
+    }),
+  )
+
+  assert.equal(response.status, 400)
+  assert.match(response.json().error.message, /literal secret/)
+  // The refusal never echoes the value it refused.
+  assert.equal(response.body.includes('super-secret-value'), false)
+  assert.equal(fs.existsSync(path.join(dir, 'sources.json')), false)
+})
+
+test('POST /sources refuses a body that is not JSON', async (t) => {
+  const { api, call } = createConfigFixture(t)
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/sources`, { rawBody: 'not json' }))
+
+  assert.equal(response.status, 400)
+  assert.equal(response.json().error.code, 'invalid_request')
+})
+
+test('POST /sources refuses an unadmitted request', async (t) => {
+  const { api, call } = createConfigFixture(t, { connection: fakeConnection({ admit: { rejection: 401 } }) })
+
+  const response = await call(
+    api,
+    fakeRequest('POST', `${API_PREFIX}/sources`, {
+      body: { id: 'src-1', kind: 'http-poll', url: 'http://example.com/' },
+    }),
+  )
+
+  assert.equal(response.status, 401)
+  assert.equal(response.json().error.code, 'unauthorized')
+})
+
+test('POST /sources answers 503 when no admission service is reachable', async (t) => {
+  const { api, call } = createConfigFixture(t, { connection: {} })
+
+  const response = await call(
+    api,
+    fakeRequest('POST', `${API_PREFIX}/sources`, {
+      body: { id: 'src-1', kind: 'http-poll', url: 'http://example.com/' },
+    }),
+  )
+
+  assert.equal(response.status, 503)
+  assert.equal(response.json().error.code, 'authentication_unavailable')
+})
+
+test('POST /sources/:id/update changes a user source', async (t) => {
+  const { api, call, dir } = createConfigFixture(t)
+  writeConfig(
+    dir,
+    JSON.stringify({
+      version: 1,
+      sources: [VALID_POLL],
+    }),
+  )
+
+  const response = await call(
+    api,
+    fakeRequest('POST', `${API_PREFIX}/sources/src-1/update`, { body: { label: 'Renamed' } }),
+  )
+
+  assert.equal(response.status, 200)
+  assert.equal(response.json().data.label, 'Renamed')
+
+  const stored = JSON.parse(fs.readFileSync(path.join(dir, 'sources.json'), 'utf8'))
+  const source = stored.sources.find((entry) => entry.id === 'src-1')
+  assert.equal(source.label, 'Renamed')
+  // The untouched fields survive the update.
+  assert.equal(source.url, 'http://example.com/')
+})
+
+test('POST /sources/:id/update changes the label of a built-in source', async (t) => {
+  const { api, call, dir } = createConfigFixture(t)
+
+  const response = await call(
+    api,
+    fakeRequest('POST', `${API_PREFIX}/sources/${MANUAL_SOURCE_ID}/update`, { body: { label: 'Trigger' } }),
+  )
+
+  assert.equal(response.status, 200)
+  assert.equal(response.json().data.label, 'Trigger')
+
+  const stored = JSON.parse(fs.readFileSync(path.join(dir, 'sources.json'), 'utf8'))
+  const source = stored.sources.find((entry) => entry.id === MANUAL_SOURCE_ID)
+  assert.equal(source.label, 'Trigger')
+  assert.equal(source.kind, 'manual')
+})
+
+test('POST /sources/:id/update refuses to change the id of a built-in source', async (t) => {
+  const { api, call } = createConfigFixture(t)
+
+  const response = await call(
+    api,
+    fakeRequest('POST', `${API_PREFIX}/sources/${MANUAL_SOURCE_ID}/update`, { body: { id: 'manual-2' } }),
+  )
+
+  assert.equal(response.status, 400)
+  assert.match(response.json().error.message, /id/)
+})
+
+test('POST /sources/:id/update refuses to change the kind of a source', async (t) => {
+  const { api, call, dir } = createConfigFixture(t)
+  writeConfig(
+    dir,
+    JSON.stringify({
+      version: 1,
+      sources: [VALID_POLL],
+    }),
+  )
+
+  const response = await call(
+    api,
+    fakeRequest('POST', `${API_PREFIX}/sources/src-1/update`, { body: { kind: 'fs-watch' } }),
+  )
+
+  assert.equal(response.status, 400)
+  assert.match(response.json().error.message, /kind/)
+})
+
+test('POST /sources/:id/update answers 404 for an unknown source', async (t) => {
+  const { api, call } = createConfigFixture(t)
+
+  const response = await call(
+    api,
+    fakeRequest('POST', `${API_PREFIX}/sources/no-such-source/update`, { body: { label: 'x' } }),
+  )
+
+  assert.equal(response.status, 404)
+  assert.equal(response.json().error.code, 'not_found')
+})
+
+test('POST /sources/:id/toggle writes the new state to the file', async (t) => {
+  const { api, call, dir } = createConfigFixture(t)
+
+  const response = await call(
+    api,
+    fakeRequest('POST', `${API_PREFIX}/sources/${MANUAL_SOURCE_ID}/toggle`, { body: { enabled: false } }),
+  )
+
+  assert.equal(response.status, 200)
+  assert.deepEqual(response.json().data, { id: MANUAL_SOURCE_ID, enabled: false })
+
+  const stored = JSON.parse(fs.readFileSync(path.join(dir, 'sources.json'), 'utf8'))
+  const source = stored.sources.find((entry) => entry.id === MANUAL_SOURCE_ID)
+  assert.equal(source.enabled, false)
+})
+
+test('POST /sources/:id/remove removes a user source', async (t) => {
+  const { api, call, dir } = createConfigFixture(t)
+  writeConfig(
+    dir,
+    JSON.stringify({
+      version: 1,
+      sources: [VALID_POLL],
+    }),
+  )
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/remove`))
+
+  assert.equal(response.status, 200)
+  assert.deepEqual(response.json().data, { id: 'src-1', removed: true })
+
+  const stored = JSON.parse(fs.readFileSync(path.join(dir, 'sources.json'), 'utf8'))
+  assert.equal(stored.sources.some((entry) => entry.id === 'src-1'), false)
+  // The built-in sources survive the removal.
+  assert.equal(stored.sources.some((entry) => entry.id === MANUAL_SOURCE_ID), true)
+})
+
+test('POST /sources/:id/remove refuses to remove a built-in source with 409', async (t) => {
+  const { api, call } = createConfigFixture(t)
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/${MANUAL_SOURCE_ID}/remove`))
+
+  assert.equal(response.status, 409)
+  assert.equal(response.json().error.code, 'conflict')
+})
+
+test('POST /sources/:id/remove answers 404 for an unknown source', async (t) => {
+  const { api, call } = createConfigFixture(t)
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/no-such-source/remove`))
+
+  assert.equal(response.status, 404)
+  assert.equal(response.json().error.code, 'not_found')
+})
+
+test('POST /sources/:id/test answers 501 when the probe is not in place', async (t) => {
+  const { api, call, dir } = createConfigFixture(t)
+  writeConfig(
+    dir,
+    JSON.stringify({
+      version: 1,
+      sources: [VALID_POLL],
+    }),
+  )
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/test`))
+
+  assert.equal(response.status, 501)
+  assert.equal(response.json().error.code, 'not_implemented')
+  assert.match(response.json().error.message, /http-poll/)
+})
+
+test('POST /sources/:id/test calls the injected probe and never opens a flow', async (t) => {
+  const seen = []
+  const { api, call, executor, dir } = createConfigFixture(t, {
+    probeHttpPoll: async (source) => {
+      seen.push(source)
+      return { status: 200, preview: 'ok' }
+    },
+  })
+  writeConfig(
+    dir,
+    JSON.stringify({
+      version: 1,
+      sources: [VALID_POLL],
+    }),
+  )
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/test`))
+
+  assert.equal(response.status, 200)
+  assert.equal(response.json().data.ok, true)
+  assert.equal(response.json().data.status, 200)
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0].id, 'src-1')
+  // The probe is read-only: it opened no flow and no session.
+  assert.equal(executor.events.length, 0)
+})
+
+test('POST /sources/:id/test redacts what the probe returned', async (t) => {
+  const { api, call, dir } = createConfigFixture(t, {
+    probeHttpPoll: async () => ({
+      status: 200,
+      preview: [{ ok: true }],
+      headers: { authorization: 'Bearer super-secret-value' },
+    }),
+  })
+  writeConfig(
+    dir,
+    JSON.stringify({
+      version: 1,
+      sources: [VALID_POLL],
+    }),
+  )
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/test`))
+
+  assert.equal(response.body.includes('super-secret-value'), false)
+  // The answer shape is closed: the probe's own fields do not pass through.
+  assert.equal(response.json().data.headers, undefined)
+  // The preview entries are text, cut short to 500 characters.
+  assert.deepEqual(response.json().data.preview, ['{\n  "ok": true\n}'])
+})
+
+test('POST /sources/:id/test reports a failing probe without throwing', async (t) => {
+  const { api, call, dir } = createConfigFixture(t, {
+    probeHttpPoll: async () => {
+      throw new Error('the endpoint refused the connection')
+    },
+  })
+  writeConfig(
+    dir,
+    JSON.stringify({
+      version: 1,
+      sources: [VALID_POLL],
+    }),
+  )
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/test`))
+
+  assert.equal(response.status, 200)
+  assert.equal(response.json().data.ok, false)
+  assert.match(response.json().data.error.message, /refused the connection/)
+})
+
+test('POST /sources/:id/test answers 404 for an unknown source', async (t) => {
+  const { api, call } = createConfigFixture(t)
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/no-such-source/test`))
+
+  assert.equal(response.status, 404)
+  assert.equal(response.json().error.code, 'not_found')
+})
+
+/* -------------------------------------------------------------------------- *
+ * The source view carries the redacted definition (R4)
+ * -------------------------------------------------------------------------- */
+
+test('GET /sources carries the definition the panel pre-fills its form with', async (t) => {
+  const { api, call, dir } = createConfigFixture(t)
+  writeConfig(
+    dir,
+    JSON.stringify({
+      version: 1,
+      sources: [
+        {
+          ...VALID_POLL,
+          url: 'https://example.com/hooks',
+          intervalMs: 30000,
+          tokenEnv: 'BUILD_TOKEN',
+          tokenHeader: { name: 'x-api-token', env: 'BUILD_TOKEN' },
+        },
+      ],
+    }),
+  )
+
+  const response = await call(api, fakeRequest('GET', `${API_PREFIX}/sources`))
+
+  const source = response.json().data.find((entry) => entry.id === 'src-1')
+  assert.ok(source !== undefined)
+  assert.equal(source.definition.url, 'https://example.com/hooks')
+  assert.equal(source.definition.subjectKind, 'ticket')
+  assert.equal(source.definition.workspacePath, '/tmp/flowboard-workspace')
+  assert.equal(source.definition.intervalMs, 30000)
+  // The credential is a *name*, never a value.
+  assert.equal(source.definition.tokenEnv, 'BUILD_TOKEN')
+  assert.equal(source.definition.tokenHeader.env, 'BUILD_TOKEN')
+})
+
+test('GET /sources names the environment variable of the credential', async (t) => {
+  const { api, call, dir } = createConfigFixture(t)
+  writeConfig(
+    dir,
+    JSON.stringify({
+      version: 1,
+      sources: [{ ...VALID_POLL, tokenEnv: 'BUILD_TOKEN' }],
+    }),
+  )
+
+  const response = await call(api, fakeRequest('GET', `${API_PREFIX}/sources`))
+
+  const source = response.json().data.find((entry) => entry.id === 'src-1')
+  assert.equal(source.tokenEnvName, 'BUILD_TOKEN')
+  assert.equal(source.tokenEnvConfigured, true)
+})
+
+test('GET /sources says that no environment variable is configured', async (t) => {
+  const { api, call, dir } = createConfigFixture(t)
+  writeConfig(dir, JSON.stringify({ version: 1, sources: [VALID_POLL] }))
+
+  const response = await call(api, fakeRequest('GET', `${API_PREFIX}/sources`))
+
+  const source = response.json().data.find((entry) => entry.id === 'src-1')
+  assert.equal(source.tokenEnvName, undefined)
+  assert.equal(source.tokenEnvConfigured, false)
+})
+
+test('GET /sources strips the credentials out of the url', async (t) => {
+  const { api, call, dir } = createConfigFixture(t)
+  writeConfig(
+    dir,
+    JSON.stringify({
+      version: 1,
+      sources: [{ ...VALID_POLL, url: 'https://user:password@example.com/hooks' }],
+    }),
+  )
+
+  const response = await call(api, fakeRequest('GET', `${API_PREFIX}/sources`))
+
+  const source = response.json().data.find((entry) => entry.id === 'src-1')
+  assert.equal(response.body.includes('password'), false)
+  assert.equal(source.definition.url.includes('user'), false)
+  assert.ok(source.definition.url.includes('example.com'))
+})
+
+test('GET /sources redacts a credential inside the headers', async (t) => {
+  const { api, call, dir } = createConfigFixture(t)
+  writeConfig(
+    dir,
+    JSON.stringify({
+      version: 1,
+      sources: [{ ...VALID_POLL, headers: { 'x-tenant': 'acme', authorization: 'Bearer super-secret-value' } }],
+    }),
+  )
+
+  const response = await call(api, fakeRequest('GET', `${API_PREFIX}/sources`))
+
+  const source = response.json().data.find((entry) => entry.id === 'src-1')
+  assert.equal(response.body.includes('super-secret-value'), false)
+  assert.equal(source.definition.headers.authorization, '[redacted]')
+  assert.equal(source.definition.headers['x-tenant'], 'acme')
+})
+
+test('GET /sources keeps the watch path and adds its relative form', async (t) => {
+  const { api, call, dir } = createConfigFixture(t)
+  writeConfig(
+    dir,
+    JSON.stringify({
+      version: 1,
+      sources: [
+        {
+          id: 'src-2',
+          kind: 'fs-watch',
+          label: 'Watch',
+          enabled: true,
+          watch: '/tmp/flowboard-watch',
+          workspacePath: '/tmp/flowboard-workspace',
+        },
+      ],
+    }),
+  )
+
+  const response = await call(api, fakeRequest('GET', `${API_PREFIX}/sources`))
+
+  const source = response.json().data.find((entry) => entry.id === 'src-2')
+  assert.equal(source.definition.watch, '/tmp/flowboard-watch')
+  assert.equal(typeof source.definition.watchRelative, 'string')
+  assert.equal(source.definition.watchRelative.startsWith('/'), false)
+})
+
+test('the built-in sources carry only their label and their flag', async (t) => {
+  const { api, call } = createConfigFixture(t)
+
+  const response = await call(api, fakeRequest('GET', `${API_PREFIX}/sources`))
+
+  const manual = response.json().data.find((entry) => entry.id === MANUAL_SOURCE_ID)
+  assert.deepEqual(Object.keys(manual.definition).sort(), ['enabled', 'label'])
+})
+
+test('GET /sources scrubs the value of the referenced environment variable', async (t) => {
+  const secret = 'super-secret-value-8f2c'
+  process.env.FLOWBOARD_TEST_TOKEN = secret
+  t.after(() => {
+    delete process.env.FLOWBOARD_TEST_TOKEN
+  })
+
+  const { api, call, dir } = createConfigFixture(t)
+  writeConfig(
+    dir,
+    JSON.stringify({
+      version: 1,
+      sources: [
+        {
+          ...VALID_POLL,
+          tokenEnv: 'FLOWBOARD_TEST_TOKEN',
+          // The value is quoted somewhere the key-based redactor does not
+          // recognize: the value-level fence has to catch it.
+          label: `Build ${secret}`,
+        },
+      ],
+    }),
+  )
+
+  const response = await call(api, fakeRequest('GET', `${API_PREFIX}/sources`))
+
+  assert.equal(response.body.includes(secret), false)
+})
+
+/* -------------------------------------------------------------------------- *
+ * The probe answer is one envelope (R5)
+ * -------------------------------------------------------------------------- */
+
+test('the probe answer always carries the latency the route measured', async (t) => {
+  const { api, call, dir } = createConfigFixture(t, {
+    probeHttpPoll: async () => ({ ok: true, status: 200, bytes: 12, matched: 2, total: 5 }),
+  })
+  writeConfig(dir, JSON.stringify({ version: 1, sources: [VALID_POLL] }))
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/test`))
+
+  const data = response.json().data
+  assert.equal(typeof data.latencyMs, 'number')
+  assert.ok(Number.isInteger(data.latencyMs))
+  assert.equal(data.status, 200)
+  assert.equal(data.bytes, 12)
+  assert.equal(data.matched, 2)
+  assert.equal(data.total, 5)
+})
+
+test('the probe answer drops a key of the wrong type instead of coercing it', async (t) => {
+  const { api, call, dir } = createConfigFixture(t, {
+    probeHttpPoll: async () => ({ ok: true, status: '200', bytes: 'many', matched: 1, total: 1 }),
+  })
+  writeConfig(dir, JSON.stringify({ version: 1, sources: [VALID_POLL] }))
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/test`))
+
+  const data = response.json().data
+  assert.equal(data.status, undefined)
+  assert.equal(data.bytes, undefined)
+  assert.equal(data.matched, 1)
+})
+
+test('the probe answer keeps at most two preview entries, each cut short', async (t) => {
+  const { api, call, dir } = createConfigFixture(t, {
+    probeHttpPoll: async () => ({
+      ok: true,
+      preview: [{ a: 1 }, { b: 2 }, { c: 3 }],
+    }),
+  })
+  writeConfig(dir, JSON.stringify({ version: 1, sources: [VALID_POLL] }))
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/test`))
+
+  const preview = response.json().data.preview
+  assert.equal(preview.length, 2)
+  for (const entry of preview) {
+    assert.equal(typeof entry, 'string')
+    assert.ok(entry.length <= 500)
+  }
+})
+
+test('the probe answer adapts the old string preview and error', async (t) => {
+  const { api, call, dir } = createConfigFixture(t, {
+    probeHttpPoll: async () => ({ ok: false, preview: 'a glimpse', error: 'the endpoint refused the connection' }),
+  })
+  writeConfig(dir, JSON.stringify({ version: 1, sources: [VALID_POLL] }))
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/test`))
+
+  const data = response.json().data
+  assert.deepEqual(data.preview, ['a glimpse'])
+  assert.equal(data.error.code, 'probe_failed')
+  assert.match(data.error.message, /refused the connection/)
+})
+
+test('the probe answer carries the fs-watch facts', async (t) => {
+  const { api, call, dir } = createConfigFixture(t, {
+    probeFsWatch: async () => ({
+      ok: true,
+      alive: true,
+      watch: '/tmp/flowboard-watch',
+      watchRelative: 'watch',
+      recentChanges: ['a.md', 'b.md'],
+    }),
+  })
+  writeConfig(
+    dir,
+    JSON.stringify({
+      version: 1,
+      sources: [
+        {
+          id: 'src-2',
+          kind: 'fs-watch',
+          label: 'Watch',
+          enabled: true,
+          watch: '/tmp/flowboard-watch',
+          workspacePath: '/tmp/flowboard-workspace',
+        },
+      ],
+    }),
+  )
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-2/test`))
+
+  const data = response.json().data
+  assert.equal(data.alive, true)
+  assert.equal(data.watch, '/tmp/flowboard-watch')
+  assert.equal(data.watchRelative, 'watch')
+  assert.deepEqual(data.recentChanges, ['a.md', 'b.md'])
+})
+
+test('the probe never echoes the request headers of the source', async (t) => {
+  const { api, call, dir } = createConfigFixture(t, {
+    probeHttpPoll: async (source) => ({ ok: true, headers: source.headers, preview: [source.headers] }),
+  })
+  writeConfig(
+    dir,
+    JSON.stringify({
+      version: 1,
+      sources: [{ ...VALID_POLL, headers: { authorization: 'Bearer super-secret-value' } }],
+    }),
+  )
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/test`))
+
+  assert.equal(response.body.includes('super-secret-value'), false)
+})
+
+test('the probe opens no flow and no session', async (t) => {
+  const { api, call, executor, store, dir } = createConfigFixture(t, {
+    probeHttpPoll: async () => ({ ok: true, status: 200 }),
+    store: { state: { pendingRuns: {}, flows: {} } },
+  })
+  writeConfig(dir, JSON.stringify({ version: 1, sources: [VALID_POLL] }))
+
+  const before = JSON.stringify(store.state.pendingRuns)
+  await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/test`))
+
+  assert.equal(executor.events.length, 0)
+  assert.equal(JSON.stringify(store.state.pendingRuns), before)
+})
+
+test('the source endpoints refuse without a configuration store', async () => {
+  const { api, call } = createFixture()
+
+  const created = await call(
+    api,
+    fakeRequest('POST', `${API_PREFIX}/sources`, {
+      body: { id: 'src-1', kind: 'http-poll', url: 'http://example.com/' },
+    }),
+  )
+  assert.equal(created.status, 405)
+
+  const updated = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/update`, { body: {} }))
+  assert.equal(updated.status, 501)
+
+  const removed = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/remove`))
+  assert.equal(removed.status, 501)
+
+  const tested = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/test`))
+  assert.equal(tested.status, 501)
+})
+
+test('no source endpoint ever answers with a literal secret', async (t) => {
+  const secret = 'super-secret-value'
+  const { api, call, dir } = createConfigFixture(t, {
+    probeHttpPoll: async () => ({ status: 200, body: secret, token: secret }),
+  })
+  writeConfig(
+    dir,
+    JSON.stringify({
+      version: 1,
+      sources: [VALID_POLL],
+    }),
+  )
+
+  const responses = [
+    await call(api, fakeRequest('GET', `${API_PREFIX}/sources`)),
+    await call(
+      api,
+      fakeRequest('POST', `${API_PREFIX}/sources`, {
+        body: { id: 'src-2', kind: 'http-poll', url: 'http://example.com/', token: secret },
+      }),
+    ),
+    await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/update`, { body: { token: secret } })),
+    await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/test`)),
+    await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/remove`)),
+  ]
+
+  for (const response of responses) {
+    assert.equal(response.body.includes(secret), false)
+  }
+})
+
+test('the logger never carries a literal secret', async (t) => {
+  const secret = 'super-secret-value'
+  const logger = fakeLogger()
+  const { api, call } = createConfigFixture(t, { logger })
+
+  await call(
+    api,
+    fakeRequest('POST', `${API_PREFIX}/sources`, {
+      body: { id: 'src-1', kind: 'http-poll', url: 'http://example.com/', token: secret },
+    }),
+  )
+
+  assert.equal(logger.warnings.join('\n').includes(secret), false)
 })

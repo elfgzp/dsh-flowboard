@@ -218,10 +218,10 @@ async function main() {
   const events = await request({ path: `${API_PREFIX}/events?limit=5`, headers: cookie })
   check('the events list answers', events.status === 200 && JSON.parse(events.body).ok === true)
 
-  // ③ The retry endpoint refuses with 501.
+  // ③ The retry endpoint refuses an unknown flow with 404.
   const retry = await request({ path: `${API_PREFIX}/flows/flow-1/retry`, method: 'POST', headers: cookie })
-  check('the retry endpoint answers 501', retry.status === 501, `status ${retry.status}`)
-  check('the retry endpoint says why', /P2/.test(retry.body))
+  check('the retry endpoint answers 404 for an unknown flow', retry.status === 404, `status ${retry.status}`)
+  check('the retry endpoint names the reason', /unknown_flow/.test(retry.body))
 
   // ④ The trigger goes through the manual source into the executor.
   const trigger = await request({

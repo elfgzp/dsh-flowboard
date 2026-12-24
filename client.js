@@ -126,6 +126,63 @@ window.__ModuleLoader__.load({
         'source.lastError': '最近错误',
         'source.never': '从未',
         'source.toggleFailed': '切换来源失败',
+        'source.error': '配置错误',
+        'source.new': '新建来源',
+        'source.edit': '编辑',
+        'source.remove': '删除',
+        'source.removeConfirm': '确认删除',
+        'source.removeCancel': '取消删除',
+        'source.test': '测试',
+        'source.testing': '测试中…',
+        'source.save': '保存',
+        'source.saving': '保存中…',
+        'source.cancel': '取消',
+        'source.formNew': '新建来源',
+        'source.formEdit': '编辑来源 {id}',
+        'source.kindPick': '先选择来源类型',
+        'source.kind.http-poll': 'HTTP 轮询',
+        'source.kind.fs-watch': '目录监视',
+        'source.created': '来源已创建：{id}',
+        'source.updated': '来源已更新：{id}',
+        'source.removed': '来源已删除：{id}',
+        'source.saveFailed': '保存来源失败',
+        'source.removeFailed': '删除来源失败',
+        'source.testFailed': '测试失败',
+        'source.testOk': '测试通过',
+        'source.testStatus': '状态码',
+        'source.testLatency': '耗时',
+        'source.testPreview': '预览',
+        'source.testError': '错误',
+        'source.tokenEnvHint': '只填写环境变量名（例如 MY_TOKEN）；面板不显示也不保存 token 值。',
+        'source.builtinNote': '内置来源只能改名和开关。',
+        'source.removeBuiltin': '内置来源不可删除',
+        'source.applyHint': '保存后立即生效，不需要重启 DSH。',
+        'form.id': '标识',
+        'form.label': '名称',
+        'form.enabled': '启用',
+        'form.url': '地址',
+        'form.method': '方法',
+        'form.tokenEnv': '凭据环境变量',
+        'form.intervalMs': '轮询间隔（毫秒）',
+        'form.path': '数据路径',
+        'form.conditionPath': '条件路径',
+        'form.conditionOp': '条件运算符',
+        'form.conditionValue': '条件值',
+        'form.subjectKind': '主体类型',
+        'form.subjectIdPath': '主体标识路径',
+        'form.titlePath': '标题路径',
+        'form.promptTemplate': '提示词模板',
+        'form.workspacePath': '工作目录',
+        'form.workflow': '工作流',
+        'form.agentPreset': '智能体预设',
+        'form.permissionPreset': '权限预设',
+        'form.watch': '监视目录',
+        'form.filter': '路径过滤',
+        'form.debounceMs': '防抖（毫秒）',
+        'form.maxWaitMs': '最长等待（毫秒）',
+        'form.maxPending': '最大积压数',
+        'form.allowBroadWatch': '允许监视宽泛目录',
+        'form.titleTemplate': '标题模板',
         'trigger.heading': '手动触发',
         'trigger.intro': '手动触发会为下面这件事开一条流程，运行落在 DSH 原生会话里。',
         'trigger.subjectKind': '主体类型',
@@ -181,6 +238,30 @@ window.__ModuleLoader__.load({
         'flow.status.done': '已完成',
         'flow.status.abandoned': '已放弃',
         'flow.status.other': '未知状态',
+        'flow.retry': '重试',
+        'flow.retrying': '重试中…',
+        'flow.retryOk': '已重试：流程 {flowId} 重新执行步骤 {step}（第 {round} 轮）。',
+        'flow.retryFailed': '重试被拒绝',
+        'flow.retryDisabled.running': '该流程仍在运行：运行中的流程是忙碌的（flow_busy）。',
+        'flow.retryDisabled.done': '该流程已经完成：已完成的流程不能重试（flow_not_retryable）。',
+        'flow.retryDisabled.abandoned': '该流程已被放弃：已放弃的流程不能重试（flow_not_retryable）。',
+        'flow.retryDisabled.other': '该流程当前不能重试（flow_not_retryable）。',
+        'flow.retryCode.flow_busy': '流程忙碌：它仍在运行，或已有一个重试在途。',
+        'flow.retryCode.flow_not_retryable': '流程不能重试：它已结束、已放弃，或其步骤不能再运行。',
+        'flow.retryCode.retry_failed': '重试已被接受，但步骤没能启动。',
+        'flow.retryCode.unknown_flow': '没有流程带这个 id。',
+        'flow.retryCode.forbidden': '只有本机 owner 可以重试流程。',
+        'flow.causeBadge': '失败归因：{cause}',
+        'flow.pending.heading': '待处理通知',
+        'flow.pending.intro': '下面这些流程正在等待人工。重试会重新执行当前步骤。',
+        'flow.pending.empty': '没有等待人工的流程。',
+        'flow.pending.count': '已问 {count} 次',
+        'flow.pending.countOnce': '已问过一次',
+        'flow.pending.waiting': '已等待 {duration}',
+        'flow.pending.subject': '主体',
+        'flow.pending.step': '步骤',
+        'flow.pending.cause': '归因',
+        'flow.pending.since': '开始于',
         'events.filter': '按流程过滤',
         'events.filterPlaceholder': '流程 id',
         'events.clear': '清除过滤',
@@ -197,6 +278,21 @@ window.__ModuleLoader__.load({
         'events.detail': '详情',
         'events.empty': '没有事件',
         'events.limit': '最多显示 {count} 条',
+        'events.event.flow.retried': '已重试',
+        'events.event.source.error': '来源错误',
+        'events.event.flow.waiting_human': '等待人工',
+        'events.event.flow.advanced': '已推进',
+        'events.event.flow.done': '已完成',
+        'events.event.flow.abandoned': '已放弃',
+        'events.event.flow.started': '已启动',
+        'events.event.flow.step_started': '步骤开始',
+        'events.event.flow.step_reported': '步骤回执',
+        'events.event.event.received': '事件已接收',
+        'events.event.event.deduplicated': '事件已去重',
+        'events.event.event.ignored': '事件被忽略',
+        'events.event.flow.retried.detail': '该步骤在第 {round} 轮重新执行。',
+        'events.event.source.error.detail': '该来源失败并进入降级状态。',
+        'events.source': '来源',
       },
       en: {
         label: 'Flowboard',
@@ -220,6 +316,63 @@ window.__ModuleLoader__.load({
         'source.lastError': 'Last error',
         'source.never': 'Never',
         'source.toggleFailed': 'The source could not be toggled',
+        'source.error': 'Configuration error',
+        'source.new': 'New source',
+        'source.edit': 'Edit',
+        'source.remove': 'Remove',
+        'source.removeConfirm': 'Confirm removal',
+        'source.removeCancel': 'Keep it',
+        'source.test': 'Test',
+        'source.testing': 'Testing…',
+        'source.save': 'Save',
+        'source.saving': 'Saving…',
+        'source.cancel': 'Cancel',
+        'source.formNew': 'New source',
+        'source.formEdit': 'Edit source {id}',
+        'source.kindPick': 'Pick a source kind first',
+        'source.kind.http-poll': 'HTTP polling',
+        'source.kind.fs-watch': 'Directory watching',
+        'source.created': 'The source was created: {id}',
+        'source.updated': 'The source was updated: {id}',
+        'source.removed': 'The source was removed: {id}',
+        'source.saveFailed': 'The source could not be saved',
+        'source.removeFailed': 'The source could not be removed',
+        'source.testFailed': 'The test failed',
+        'source.testOk': 'The test succeeded',
+        'source.testStatus': 'Status',
+        'source.testLatency': 'Latency',
+        'source.testPreview': 'Preview',
+        'source.testError': 'Error',
+        'source.tokenEnvHint': 'Name an environment variable only (e.g. MY_TOKEN); the panel never shows or stores a token value.',
+        'source.builtinNote': 'A built-in source can only be renamed and switched.',
+        'source.removeBuiltin': 'A built-in source cannot be removed',
+        'source.applyHint': 'A saved source takes effect right away; no DSH restart is needed.',
+        'form.id': 'Id',
+        'form.label': 'Label',
+        'form.enabled': 'Enabled',
+        'form.url': 'URL',
+        'form.method': 'Method',
+        'form.tokenEnv': 'Credential environment variable',
+        'form.intervalMs': 'Poll interval (ms)',
+        'form.path': 'Data path',
+        'form.conditionPath': 'Condition path',
+        'form.conditionOp': 'Condition operator',
+        'form.conditionValue': 'Condition value',
+        'form.subjectKind': 'Subject kind',
+        'form.subjectIdPath': 'Subject id path',
+        'form.titlePath': 'Title path',
+        'form.promptTemplate': 'Prompt template',
+        'form.workspacePath': 'Workspace path',
+        'form.workflow': 'Workflow',
+        'form.agentPreset': 'Agent preset',
+        'form.permissionPreset': 'Permission preset',
+        'form.watch': 'Watched directory',
+        'form.filter': 'Path filter',
+        'form.debounceMs': 'Debounce (ms)',
+        'form.maxWaitMs': 'Max wait (ms)',
+        'form.maxPending': 'Max pending',
+        'form.allowBroadWatch': 'Allow a broad watched directory',
+        'form.titleTemplate': 'Title template',
         'trigger.heading': 'Manual trigger',
         'trigger.intro': 'A manual trigger opens a flow for the thing below; it runs in a native DSH session.',
         'trigger.subjectKind': 'Subject kind',
@@ -275,6 +428,30 @@ window.__ModuleLoader__.load({
         'flow.status.done': 'Done',
         'flow.status.abandoned': 'Abandoned',
         'flow.status.other': 'Unknown status',
+        'flow.retry': 'Retry',
+        'flow.retrying': 'Retrying…',
+        'flow.retryOk': 'Retried: flow {flowId} runs step {step} again (round {round}).',
+        'flow.retryFailed': 'The retry was refused',
+        'flow.retryDisabled.running': 'This flow is still running: a running flow is busy (flow_busy).',
+        'flow.retryDisabled.done': 'This flow is already done: a finished flow cannot be retried (flow_not_retryable).',
+        'flow.retryDisabled.abandoned': 'This flow was abandoned: an abandoned flow cannot be retried (flow_not_retryable).',
+        'flow.retryDisabled.other': 'This flow cannot be retried right now (flow_not_retryable).',
+        'flow.retryCode.flow_busy': 'The flow is busy: it is still running, or a retry is already in flight.',
+        'flow.retryCode.flow_not_retryable': 'The flow cannot be retried: it is finished, abandoned, or its step cannot run again.',
+        'flow.retryCode.retry_failed': 'The retry was accepted but the step could not start.',
+        'flow.retryCode.unknown_flow': 'No flow carries this id.',
+        'flow.retryCode.forbidden': 'Only the owner of this host may retry a flow.',
+        'flow.causeBadge': 'Failure cause: {cause}',
+        'flow.pending.heading': 'Pending notifications',
+        'flow.pending.intro': 'These flows are waiting for a human. Retrying runs the current step again.',
+        'flow.pending.empty': 'Nothing is waiting for a human.',
+        'flow.pending.count': 'Asked {count} times',
+        'flow.pending.countOnce': 'Asked once',
+        'flow.pending.waiting': 'Waiting {duration}',
+        'flow.pending.subject': 'Subject',
+        'flow.pending.step': 'Step',
+        'flow.pending.cause': 'Cause',
+        'flow.pending.since': 'Since',
         'events.filter': 'Filter by flow',
         'events.filterPlaceholder': 'flow id',
         'events.clear': 'Clear filter',
@@ -291,6 +468,21 @@ window.__ModuleLoader__.load({
         'events.detail': 'Detail',
         'events.empty': 'No events',
         'events.limit': 'At most {count} records',
+        'events.event.flow.retried': 'Retried',
+        'events.event.source.error': 'Source error',
+        'events.event.flow.waiting_human': 'Waiting for a human',
+        'events.event.flow.advanced': 'Advanced',
+        'events.event.flow.done': 'Done',
+        'events.event.flow.abandoned': 'Abandoned',
+        'events.event.flow.started': 'Started',
+        'events.event.flow.step_started': 'Step started',
+        'events.event.flow.step_reported': 'Step reported',
+        'events.event.event.received': 'Event received',
+        'events.event.event.deduplicated': 'Event deduplicated',
+        'events.event.event.ignored': 'Event ignored',
+        'events.event.flow.retried.detail': 'The step runs again in round {round}.',
+        'events.event.source.error.detail': 'The source failed and was degraded.',
+        'events.source': 'Source',
       },
     }
 
@@ -421,6 +613,38 @@ window.__ModuleLoader__.load({
         minWidth: 0,
       },
       eventHead: { display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' },
+      badgeError: {
+        fontSize: 11,
+        borderRadius: 999,
+        padding: '1px 8px',
+        border: '1px solid var(--dsw-alias-state-error-primary)',
+        color: 'var(--dsw-alias-state-error-primary)',
+        whiteSpace: 'nowrap',
+      },
+      badgeWarn: {
+        fontSize: 11,
+        borderRadius: 999,
+        padding: '1px 8px',
+        border: '1px solid var(--dsw-alias-state-warn-primary)',
+        color: 'var(--dsw-alias-state-warn-primary)',
+        whiteSpace: 'nowrap',
+      },
+      formGrid: {
+        display: 'grid',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+        gap: 10,
+      },
+      formFull: { gridColumn: '1 / -1' },
+      inlineCheck: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 },
+      pre: {
+        margin: 0,
+        fontSize: 11,
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+        whiteSpace: 'pre-wrap',
+        overflowWrap: 'anywhere',
+        maxHeight: 160,
+        overflowY: 'auto',
+      },
     }
 
     /* ------------------------------------------------------------------ *
@@ -614,6 +838,421 @@ window.__ModuleLoader__.load({
     }
 
     /* ------------------------------------------------------------------ *
+     * The source configuration form
+     *
+     * The form is **fielded**, not a JSON text box: every field of the
+     * kind is its own control, so a reader sees what a source does
+     * instead of a blob of braces.
+     *
+     * The field table below is the panel's mirror of the Host's closed
+     * field table (`src/lib/sources-config.js`). A field the Host does
+     * not know is an error there, so the panel never offers one.
+     *
+     * The credential rule holds here too: the only credential-shaped
+     * control is the **name** of an environment variable. The panel
+     * never holds a token value, so there is nothing to leak.
+     * ------------------------------------------------------------------ */
+
+    /**
+     * The kind of an HTTP polling source.
+     * @type {string}
+     */
+    const HTTP_POLL_KIND = 'http-poll'
+
+    /**
+     * The kind of a directory-watching source.
+     * @type {string}
+     */
+    const FS_WATCH_KIND = 'fs-watch'
+
+    /**
+     * The kinds a user may configure, in the order the picker shows them.
+     * @type {string[]}
+     */
+    const USER_SOURCE_KINDS = Object.freeze([HTTP_POLL_KIND, FS_WATCH_KIND])
+
+    /**
+     * The closed condition operator set of the HTTP polling source.
+     * @type {string[]}
+     */
+    const CONDITION_OPS = Object.freeze([
+      'eq',
+      'ne',
+      'gt',
+      'gte',
+      'lt',
+      'lte',
+      'exists',
+      'contains',
+      'changed',
+    ])
+
+    /**
+     * The HTTP methods the polling source may use.
+     * @type {string[]}
+     */
+    const HTTP_METHODS = Object.freeze(['GET', 'POST'])
+
+    /**
+     * The fields every user source carries.
+     *
+     * The `id` and the `kind` are fixed: a source keeps its identity and
+     * its kind for its whole life, so the form shows them read-only.
+     */
+    const COMMON_SOURCE_FIELDS = Object.freeze([
+      { name: 'label', type: 'text', labelKey: 'form.label' },
+      { name: 'enabled', type: 'boolean', labelKey: 'form.enabled' },
+    ])
+
+    /**
+     * The fields of an HTTP polling source.
+     *
+     * The credential control is `tokenEnv`: it names an environment
+     * variable, and the value behind it never reaches the panel.
+     */
+    const HTTP_POLL_SOURCE_FIELDS = Object.freeze([
+      ...COMMON_SOURCE_FIELDS,
+      { name: 'url', type: 'text', labelKey: 'form.url' },
+      { name: 'method', type: 'select', labelKey: 'form.method', options: HTTP_METHODS },
+      { name: 'tokenEnv', type: 'env', labelKey: 'form.tokenEnv' },
+      { name: 'intervalMs', type: 'number', labelKey: 'form.intervalMs' },
+      { name: 'path', type: 'text', labelKey: 'form.path' },
+      { name: 'condition.path', type: 'text', labelKey: 'form.conditionPath' },
+      { name: 'condition.op', type: 'select', labelKey: 'form.conditionOp', options: CONDITION_OPS },
+      { name: 'condition.value', type: 'text', labelKey: 'form.conditionValue' },
+      { name: 'subjectKind', type: 'text', labelKey: 'form.subjectKind' },
+      { name: 'subjectIdPath', type: 'text', labelKey: 'form.subjectIdPath' },
+      { name: 'titlePath', type: 'text', labelKey: 'form.titlePath' },
+      { name: 'promptTemplate', type: 'text', labelKey: 'form.promptTemplate' },
+      { name: 'workspacePath', type: 'text', labelKey: 'form.workspacePath' },
+      { name: 'workflow', type: 'text', labelKey: 'form.workflow' },
+      { name: 'agentPreset', type: 'text', labelKey: 'form.agentPreset' },
+      { name: 'permissionPreset', type: 'text', labelKey: 'form.permissionPreset' },
+    ])
+
+    /**
+     * The fields of a directory-watching source.
+     */
+    const FS_WATCH_SOURCE_FIELDS = Object.freeze([
+      ...COMMON_SOURCE_FIELDS,
+      { name: 'watch', type: 'text', labelKey: 'form.watch' },
+      { name: 'filter', type: 'text', labelKey: 'form.filter' },
+      { name: 'debounceMs', type: 'number', labelKey: 'form.debounceMs' },
+      { name: 'maxWaitMs', type: 'number', labelKey: 'form.maxWaitMs' },
+      { name: 'maxPending', type: 'number', labelKey: 'form.maxPending' },
+      { name: 'allowBroadWatch', type: 'boolean', labelKey: 'form.allowBroadWatch' },
+      { name: 'subjectKind', type: 'text', labelKey: 'form.subjectKind' },
+      { name: 'titleTemplate', type: 'text', labelKey: 'form.titleTemplate' },
+      { name: 'promptTemplate', type: 'text', labelKey: 'form.promptTemplate' },
+      { name: 'workspacePath', type: 'text', labelKey: 'form.workspacePath' },
+      { name: 'workflow', type: 'text', labelKey: 'form.workflow' },
+      { name: 'agentPreset', type: 'text', labelKey: 'form.agentPreset' },
+      { name: 'permissionPreset', type: 'text', labelKey: 'form.permissionPreset' },
+    ])
+
+    /**
+     * The field table of one source kind.
+     *
+     * @param {string} kind - the source kind
+     * @returns {object[]} the fields, or an empty list for an unknown kind
+     */
+    function sourceFieldsOf(kind) {
+      if (kind === HTTP_POLL_KIND) return HTTP_POLL_SOURCE_FIELDS
+      if (kind === FS_WATCH_KIND) return FS_WATCH_SOURCE_FIELDS
+      return []
+    }
+
+    /**
+     * Whether a kind is one a user may configure.
+     *
+     * @param {string} kind - the candidate kind
+     * @returns {boolean} true for a configurable kind
+     */
+    function isUserSourceKind(kind) {
+      return USER_SOURCE_KINDS.includes(kind)
+    }
+
+    /**
+     * Whether a source id belongs to a source that ships with the plugin.
+     *
+     * A built-in source keeps its id and its kind: only its label and its
+     * enabled flag may change, and it can never be removed.
+     *
+     * @param {string} id - the source id
+     * @returns {boolean} true for a built-in source
+     */
+    function isBuiltinSourceId(id) {
+      return id === 'manual' || id === 'loopback-webhook'
+    }
+
+    /**
+     * Read a nested value out of a form state.
+     *
+     * The form state is flat: a field name may carry a path
+     * (`condition.path`), and this reads it.
+     *
+     * @param {Record<string, string>} state - the form state
+     * @param {string} name - the field name
+     * @returns {string} the value
+     */
+    function readFormValue(state, name) {
+      const value = state[name]
+      return typeof value === 'string' ? value : ''
+    }
+
+    /**
+     * Build the form state of one source.
+     *
+     * The state is flat and holds **strings** only: the numbers are
+     * parsed when the form is submitted, and an empty field is an absent
+     * field rather than an empty string.
+     *
+     * @param {object} source - the source, when one is being edited
+     * @param {string} kind - the kind of the source
+     * @returns {Record<string, string>} the form state
+     */
+    function sourceFormState(source, kind) {
+      /** @type {Record<string, string>} */
+      const state = {}
+      for (const field of sourceFieldsOf(kind)) {
+        const raw = source !== null && source !== undefined ? source[field.name] : undefined
+        if (field.type === 'boolean') {
+          // A new source starts enabled: a reader who fills the form means
+          // to use the source. A stored source keeps the state it has.
+          if (source === null || source === undefined) {
+            state[field.name] = field.name === 'enabled' ? 'true' : 'false'
+            continue
+          }
+          state[field.name] = raw === true ? 'true' : 'false'
+          continue
+        }
+        if (raw === undefined || raw === null) {
+          state[field.name] = ''
+          continue
+        }
+        state[field.name] = typeof raw === 'string' ? raw : String(raw)
+      }
+      return state
+    }
+
+    /**
+     * Turn a form state into a source definition.
+     *
+     * The definition only carries the fields the kind's table names, so
+     * the Host's closed field table never sees an unknown field. An empty
+     * text field is **absent**, not empty: the Host's validator refuses
+     * an empty string, and an absent field means "use the default".
+     *
+     * The `tokenEnv` field carries the *name* of an environment variable
+     * and nothing else. There is no control anywhere in this panel that
+     * could hold a token value.
+     *
+     * @param {Record<string, string>} state - the form state
+     * @param {string} kind - the source kind
+     * @param {string} id - the source id
+     * @returns {object} the source definition
+     */
+    function sourceDefinitionOf(state, kind, id) {
+      /** @type {Record<string, unknown>} */
+      const definition = { id, kind }
+      /** @type {Record<string, unknown>} */
+      const condition = {}
+
+      for (const field of sourceFieldsOf(kind)) {
+        if (field.name === 'condition.path' || field.name === 'condition.op' || field.name === 'condition.value') {
+          const value = readFormValue(state, field.name)
+          if (value !== '') condition[field.name.slice('condition.'.length)] = value
+          continue
+        }
+        if (field.type === 'boolean') {
+          definition[field.name] = state[field.name] === 'true'
+          continue
+        }
+        if (field.type === 'number') {
+          const value = readFormValue(state, field.name)
+          if (value === '') continue
+          const parsed = Number(value)
+          if (Number.isFinite(parsed)) definition[field.name] = Math.trunc(parsed)
+          continue
+        }
+        const value = readFormValue(state, field.name)
+        if (value === '') continue
+        definition[field.name] = value
+      }
+
+      if (Object.keys(condition).length > 0) definition.condition = condition
+      return definition
+    }
+
+    /**
+     * Read the definition fields out of one source view.
+     *
+     * A source view carries the identity of a source; a view that also
+     * carries its definition carries the fields the kind's table names,
+     * either flat on the view or under a `config` / `definition` key. The
+     * panel reads both shapes, so it works with a view that answers the
+     * definition and with one that does not.
+     *
+     * @param {object} source - the source view
+     * @param {string} kind - the kind of the source
+     * @returns {object} the definition fields
+     */
+    function definitionOfSource(source, kind) {
+      /** @type {Record<string, unknown>} */
+      const definition = {}
+      if (source === null || source === undefined || typeof source !== 'object') return definition
+      const nested =
+        source.config !== null && typeof source.config === 'object'
+          ? source.config
+          : source.definition !== null && typeof source.definition === 'object'
+            ? source.definition
+            : source
+      for (const field of sourceFieldsOf(kind)) {
+        if (field.name.startsWith('condition.')) continue
+        const value = nested[field.name]
+        if (value === undefined || value === null) continue
+        definition[field.name] = value
+      }
+      const condition = nested.condition
+      if (condition !== null && typeof condition === 'object') {
+        for (const part of ['path', 'op', 'value']) {
+          if (condition[part] === undefined || condition[part] === null) continue
+          definition[`condition.${part}`] = String(condition[part])
+        }
+      }
+      return definition
+    }
+
+    /**
+     * Derive the id of a new source from its label.
+     *
+     * The id must match the Host's id pattern
+     * (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`), so the label is slugged:
+     * the letters and digits that survive become the id, and the kind
+     * keeps two ids apart.
+     *
+     * @param {string} label - the label of the source
+     * @param {string} kind - the kind of the source
+     * @returns {string} the derived id
+     */
+    function sourceIdOf(label, kind) {
+      const slug = readString(label)
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]+/g, '-')
+        .replace(/^[^a-z0-9]+/, '')
+        .replace(/-+$/, '')
+        .slice(0, 40)
+      const base = slug === '' ? 'source' : slug
+      const prefix = kind === FS_WATCH_KIND ? 'watch' : 'poll'
+      return `${prefix}-${base}`
+    }
+
+    /**
+     * Render the answer of one probe.
+     *
+     * The answer's shape is the Host's whitelist: a status, a latency, a
+     * preview and an error. Every part is optional, so the panel shows
+     * what came back and stays quiet about what did not.
+     *
+     * @param {unknown} payload - the probe answer
+     * @param {Function} t - the translate function
+     * @returns {object} the renderable answer
+     */
+    function probeView(payload, t) {
+      const answer = payload !== null && typeof payload === 'object' ? payload : {}
+      const status = typeof answer.status === 'number' ? answer.status : null
+      const latency = typeof answer.latencyMs === 'number' ? answer.latencyMs : null
+      const error =
+        answer.error && typeof answer.error === 'object' && typeof answer.error.message === 'string'
+          ? answer.error.message
+          : readString(answer.errorMessage) || readString(answer.error)
+      const preview = answer.preview
+      const ok = answer.ok !== false && error === ''
+
+      /** @type {object[]} */
+      const parts = []
+      parts.push(
+        h(
+          'span',
+          {
+            key: 'outcome',
+            style: ok ? S.badgeWarn : S.badgeError,
+          },
+          ok ? t('source.testOk') : t('source.testFailed'),
+        ),
+      )
+      if (status !== null) {
+        parts.push(
+          h(
+            'span',
+            { key: 'status', style: S.badge },
+            `${t('source.testStatus')}: ${status}`,
+          ),
+        )
+      }
+      if (latency !== null) {
+        parts.push(
+          h(
+            'span',
+            { key: 'latency', style: S.badge },
+            `${t('source.testLatency')}: ${latency}ms`,
+          ),
+        )
+      }
+      if (error !== '') {
+        parts.push(
+          h(
+            'span',
+            { key: 'error', style: { ...S.badgeError, whiteSpace: 'normal' } },
+            `${t('source.testError')}: ${error}`,
+          ),
+        )
+      }
+      if (preview !== undefined && preview !== null) {
+        const rendered =
+          typeof preview === 'string'
+            ? preview
+            : (() => {
+                try {
+                  return JSON.stringify(preview, null, 2)
+                } catch {
+                  return String(preview)
+                }
+              })()
+        parts.push(
+          h(
+            'div',
+            { key: 'preview', style: { ...S.formFull, display: 'flex', flexDirection: 'column', gap: 4 } },
+            h('span', { style: S.label }, t('source.testPreview')),
+            h('pre', { style: S.pre }, rendered),
+          ),
+        )
+      }
+      return h(
+        'div',
+        { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', width: '100%' } },
+        parts,
+      )
+    }
+
+    /**
+     * Format one duration as a short, readable span.
+     *
+     * @param {number} ms - the duration in milliseconds
+     * @returns {string} the formatted span
+     */
+    function formatDuration(ms) {
+      if (!Number.isFinite(ms) || ms < 0) return '-'
+      const seconds = Math.floor(ms / 1000)
+      if (seconds < 60) return `${seconds}s`
+      const minutes = Math.floor(seconds / 60)
+      if (minutes < 60) return `${minutes}m`
+      const hours = Math.floor(minutes / 60)
+      if (hours < 24) return `${hours}h`
+      return `${Math.floor(hours / 24)}d`
+    }
+
+    /* ------------------------------------------------------------------ *
      * The sidebar glyph
      * ------------------------------------------------------------------ */
 
@@ -727,13 +1366,176 @@ window.__ModuleLoader__.load({
      * ------------------------------------------------------------------ */
 
     /**
-     * The sources tab: the registered detection sources, their switches, and
-     * the manual trigger form.
+     * The configuration form of one source.
+     *
+     * The form is rendered from the kind's field table, so an
+     * `http-poll` source offers a URL and an `fs-watch` source offers a
+     * directory. The credential control names an environment variable;
+     * no control anywhere in this form can hold a token value.
+     *
+     * @param {object} props - the form
+     * @param {string} props.kind - the source kind
+     * @param {string} props.id - the source id, empty for a new source
+     * @param {Record<string, string>} props.state - the form state
+     * @param {Function} props.onChange - the field setter
+     * @param {Function} props.onKind - the kind picker
+     * @param {Function} props.onSubmit - the submit handler
+     * @param {Function} props.onCancel - the cancel handler
+     * @param {boolean} props.busy - whether a write is in flight
+     * @param {Function} props.t - the translate function
+     * @returns {object} the form element
+     */
+    function SourceForm(props) {
+      const t = props.t
+      const fields = sourceFieldsOf(props.kind)
+      const editing = props.id !== ''
+
+      /**
+       * Render one field of the table.
+       *
+       * @param {object} field - the field descriptor
+       * @returns {object} the control element
+       */
+      function control(field) {
+        const name = field.name
+        const value = readFormValue(props.state, name)
+        const onChange = (event) => props.onChange(name, event.target.value)
+
+        if (field.type === 'boolean') {
+          return h(
+            'label',
+            { key: name, style: { ...S.field, ...S.inlineCheck } },
+            h('input', {
+              type: 'checkbox',
+              checked: value === 'true',
+              onChange: (event) => props.onChange(name, event.target.checked ? 'true' : 'false'),
+            }),
+            h('span', { style: S.label }, t(field.labelKey)),
+          )
+        }
+
+        const label = h('span', { style: S.label }, t(field.labelKey))
+        if (field.type === 'select') {
+          return h(
+            'label',
+            { key: name, style: S.field },
+            label,
+            h(
+              'select',
+              { value, style: S.input, onChange },
+              (field.options ?? []).map((option) =>
+                h('option', { key: option, value: option }, option),
+              ),
+            ),
+          )
+        }
+        if (field.type === 'number') {
+          return h(
+            'label',
+            { key: name, style: S.field },
+            label,
+            h('input', {
+              type: 'number',
+              value,
+              style: S.input,
+              onChange,
+            }),
+          )
+        }
+        return h(
+          'label',
+          { key: name, style: S.field },
+          label,
+          h('input', {
+            type: 'text',
+            value,
+            style: S.input,
+            placeholder: field.type === 'env' ? 'MY_TOKEN' : '',
+            onChange,
+          }),
+          field.type === 'env' ? h('span', { style: S.subtle }, t('source.tokenEnvHint')) : null,
+        )
+      }
+
+      return h(
+        'form',
+        {
+          style: { ...S.card, gap: 10 },
+          onSubmit: (event) => {
+            event.preventDefault()
+            props.onSubmit()
+          },
+        },
+        h(
+          'strong',
+          { style: { fontSize: 13 } },
+          editing ? t('source.formEdit', { id: props.id }) : t('source.formNew'),
+        ),
+        h(
+          'div',
+          { style: { display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'baseline' } },
+          h('span', { style: S.label }, t('source.kind')),
+          editing
+            ? h('span', { style: S.badge }, t(`source.kind.${props.kind}`))
+            : h(
+                'select',
+                {
+                  value: props.kind,
+                  style: S.input,
+                  onChange: (event) => props.onKind(event.target.value),
+                },
+                h('option', { value: '' }, t('source.kindPick')),
+                USER_SOURCE_KINDS.map((kind) =>
+                  h('option', { key: kind, value: kind }, t(`source.kind.${kind}`)),
+                ),
+              ),
+          editing ? h('span', { style: { ...S.mono, fontSize: 11 } }, props.id) : null,
+        ),
+        props.kind === '' ? h('p', { style: S.subtle }, t('source.kindPick')) : null,
+        h('div', { style: S.formGrid }, fields.map(control)),
+        h('p', { style: S.subtle }, t('source.applyHint')),
+        h(
+          'div',
+          { style: S.row },
+          h(
+            'button',
+            {
+              type: 'submit',
+              style: props.busy ? { ...S.buttonPrimary, ...S.buttonDisabled } : S.buttonPrimary,
+              disabled: props.busy,
+            },
+            props.busy ? t('source.saving') : t('source.save'),
+          ),
+          h(
+            'button',
+            { type: 'button', style: S.button, onClick: props.onCancel },
+            t('source.cancel'),
+          ),
+        ),
+      )
+    }
+
+    /**
+     * The sources tab: the registered detection sources, their switches, the
+     * per-kind configuration form, and the manual trigger form.
      *
      * @param {object} props - the tab
      * @param {object} props.state - the load state
      * @param {Function} props.onToggle - the source switch
      * @param {object[]} props.workflows - the known workflow names
+     * @param {Record<string, object>} props.testResults - the probe answers by source id
+     * @param {string} props.testing - the source id whose probe runs, empty when none does
+     * @param {Record<string, boolean>} props.removing - the sources whose removal is confirmed
+     * @param {object | null} props.editor - the open editor, or null when none is open
+     * @param {Function} props.onNew - the new-source opener
+     * @param {Function} props.onEditorChange - the editor field setter
+     * @param {Function} props.onEditorKind - the editor kind picker
+     * @param {Function} props.onEditorSubmit - the editor submit handler
+     * @param {Function} props.onEditorCancel - the editor cancel handler
+     * @param {Function} props.onEdit - the editor opener
+     * @param {Function} props.onTest - the probe runner
+     * @param {Function} props.onRemoveAsk - the removal asker
+     * @param {Function} props.onRemove - the removal runner
      * @param {Function} props.t - the translate function
      * @returns {object} the tab element
      */
@@ -834,11 +1636,46 @@ window.__ModuleLoader__.load({
         props.state.status === 'error'
           ? h('p', { style: S.error }, props.state.error)
           : null,
+        // The editor of one source. It sits above the list, so the reader
+        // sees what is being edited right next to the other sources.
+        props.editor === null
+          ? h(
+              'div',
+              { style: S.row },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  style: S.buttonPrimary,
+                  onClick: () => {
+                    props.onNew()
+                  },
+                },
+                t('source.new'),
+              ),
+            )
+          : h(SourceForm, {
+              kind: props.editor.kind,
+              id: props.editor.id,
+              state: props.editor.state,
+              busy: props.editor.busy,
+              onChange: props.onEditorChange,
+              onKind: props.onEditorKind,
+              onSubmit: props.onEditorSubmit,
+              onCancel: props.onEditorCancel,
+              t,
+            }),
         sources.length === 0
           ? h('p', { style: S.notice }, props.state.status === 'loading' ? t('loading') : t('empty'))
           : sources.map((source) => {
               const id = text(source.id, '')
               const enabled = source.enabled === true
+              const kind = text(source.kind, '')
+              const builtin = isBuiltinSourceId(id)
+              const definitionError = readString(source.error)
+              const lastError = readString(source.lastError)
+              const testResult = props.testResults[id]
+              const removable = props.removing[id] === true
               return h(
                 'div',
                 { key: id, style: S.card },
@@ -847,6 +1684,7 @@ window.__ModuleLoader__.load({
                   { style: S.row },
                   h('strong', { style: { fontSize: 13 } }, text(source.label, id)),
                   h('span', { style: S.badge }, enabled ? t('source.enabled') : t('source.disabled')),
+                  h('span', { style: S.badge }, kind === '' ? t('unknown') : kind),
                   h(
                     'button',
                     {
@@ -858,6 +1696,54 @@ window.__ModuleLoader__.load({
                     },
                     enabled ? t('source.disable') : t('source.enable'),
                   ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      style: S.button,
+                      onClick: () => {
+                        props.onEdit(id)
+                      },
+                    },
+                    t('source.edit'),
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      style: props.testing === id ? { ...S.button, ...S.buttonDisabled } : S.button,
+                      disabled: props.testing === id,
+                      onClick: () => {
+                        props.onTest(id)
+                      },
+                    },
+                    props.testing === id ? t('source.testing') : t('source.test'),
+                  ),
+                  removable
+                    ? h(
+                        'button',
+                        {
+                          type: 'button',
+                          style: { ...S.button, color: 'var(--dsw-alias-state-error-primary)' },
+                          onClick: () => {
+                            props.onRemove(id)
+                          },
+                        },
+                        t('source.removeConfirm'),
+                      )
+                    : h(
+                        'button',
+                        {
+                          type: 'button',
+                          style: builtin ? { ...S.button, ...S.buttonDisabled } : S.button,
+                          disabled: builtin,
+                          title: builtin ? t('source.removeBuiltin') : '',
+                          onClick: () => {
+                            props.onRemoveAsk(id)
+                          },
+                        },
+                        t('source.remove'),
+                      ),
                 ),
                 h(
                   'dl',
@@ -881,11 +1767,22 @@ window.__ModuleLoader__.load({
                     key: 'error',
                     label: t('source.lastError'),
                     value:
-                      readString(source.lastError) === ''
+                      lastError === ''
                         ? '-'
-                        : h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, source.lastError),
+                        : h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, lastError),
                   }),
                 ),
+                // The failure reason of a broken definition is shown right
+                // where the reader sees the source: a definition the Host
+                // could not understand is disabled, and the panel says why.
+                definitionError === ''
+                  ? null
+                  : h(
+                      'p',
+                      { style: { ...S.error, margin: 0 } },
+                      `${t('source.error')}: ${definitionError}`,
+                    ),
+                testResult === undefined ? null : h('div', { style: S.formGrid }, testResult),
               )
             }),
         h(
@@ -1017,9 +1914,17 @@ window.__ModuleLoader__.load({
     /**
      * The running tab: the flows in the ledger.
      *
+     * The tab opens with the **pending notifications**: the flows that
+     * wait for a human, with the reason they wait and a retry button.
+     * A Delivery is the plugin's only channel to a person, so it is
+     * worth the top of the tab.
+     *
      * @param {object} props - the tab
      * @param {object} props.state - the load state
      * @param {Record<string, string>} props.causes - failure causes by flow id
+     * @param {Record<string, object>} props.deliveries - the Delivery records by flow id
+     * @param {string} props.retrying - the flow id whose retry runs, empty when none does
+     * @param {Function} props.onRetry - the retry runner
      * @param {Function} props.onOpen - the session opener
      * @param {Function} props.onFilterEvents - the event filter picker
      * @param {string} props.notice - the last action notice
@@ -1029,14 +1934,139 @@ window.__ModuleLoader__.load({
     function FlowsTab(props) {
       const t = props.t
       const flows = asList(props.state.data)
+      const waiting = flows.filter((flow) => text(flow.status, '') === 'waiting_human')
+
+      /**
+       * Render the retry button of one flow.
+       *
+       * Only a flow that waits for a human may be retried. Every other
+       * state gets a **disabled** button that says why, so the reader
+       * learns the rule instead of clicking into a refusal.
+       *
+       * @param {object} flow - the flow
+       * @param {string} id - the flow id
+       * @returns {object} the button element
+       */
+      function retryButton(flow, id) {
+        const status = text(flow.status, '')
+        const retryable = status === 'waiting_human'
+        const busy = props.retrying === id
+        const reason = retryable
+          ? t('flow.retry')
+          : status === 'running'
+            ? t('flow.retryDisabled.running')
+            : status === 'done'
+              ? t('flow.retryDisabled.done')
+              : status === 'abandoned'
+                ? t('flow.retryDisabled.abandoned')
+                : t('flow.retryDisabled.other')
+        return h(
+          'button',
+          {
+            type: 'button',
+            style: retryable && !busy ? S.button : { ...S.button, ...S.buttonDisabled },
+            disabled: !retryable || busy,
+            title: reason,
+            onClick: () => {
+              if (!retryable) return
+              props.onRetry(id)
+            },
+          },
+          busy ? t('flow.retrying') : t('flow.retry'),
+        )
+      }
+
+      /**
+       * Render the pending notifications section.
+       *
+       * @returns {object} the section element
+       */
+      function pendingSection() {
+        return h(
+          'div',
+          { style: { ...S.card, gap: 8 } },
+          h('strong', { style: { fontSize: 13 } }, t('flow.pending.heading')),
+          h('p', { style: S.subtle }, t('flow.pending.intro')),
+          waiting.length === 0
+            ? h('p', { style: S.notice }, t('flow.pending.empty'))
+            : waiting.map((flow) => {
+                const id = text(flow.id, '')
+                const delivery = props.deliveries[id]
+                const cause = readString(props.causes[id])
+                const subject = flow.subject !== null && typeof flow.subject === 'object' ? flow.subject : null
+                const count = delivery !== undefined && typeof delivery?.count === 'number' ? delivery.count : 1
+                const waitingSince =
+                  delivery !== undefined && typeof delivery?.createdAt === 'number' ? delivery.createdAt : null
+                const elapsed = waitingSince === null ? null : Date.now() - waitingSince
+                return h(
+                  'div',
+                  {
+                    key: id,
+                    style: {
+                      border: '1px solid var(--dsw-alias-border-l1)',
+                      borderRadius: 6,
+                      padding: '6px 8px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 4,
+                    },
+                  },
+                  h(
+                    'div',
+                    { style: S.row },
+                    h('strong', { style: { ...S.mono, fontSize: 12 } }, id),
+                    cause === ''
+                      ? null
+                      : h('span', { style: S.badgeWarn }, t('flow.causeBadge', { cause })),
+                    h(
+                      'span',
+                      { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } },
+                      count === 1 ? t('flow.pending.countOnce') : t('flow.pending.count', { count }),
+                    ),
+                    elapsed === null
+                      ? null
+                      : h(
+                          'span',
+                          { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } },
+                          t('flow.pending.waiting', { duration: formatDuration(elapsed) }),
+                        ),
+                    retryButton(flow, id),
+                  ),
+                  h(
+                    'div',
+                    { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)', display: 'flex', gap: 10, flexWrap: 'wrap' } },
+                    subject === null
+                      ? null
+                      : h(
+                          'span',
+                          null,
+                          `${t('flow.pending.subject')}: ${text(subject.kind, '?')} · ${text(subject.id, '-')}`,
+                        ),
+                    h('span', null, `${t('flow.pending.step')}: ${text(flow.currentStep, '-')}`),
+                    cause === '' ? null : h('span', null, `${t('flow.pending.cause')}: ${cause}`),
+                    waitingSince === null
+                      ? null
+                      : h('span', null, `${t('flow.pending.since')}: ${formatTime(waitingSince)}`),
+                  ),
+                )
+              }),
+        )
+      }
+
       if (props.state.status === 'error') return h('p', { style: S.error }, props.state.error)
       if (flows.length === 0) {
-        return h('p', { style: S.notice }, props.state.status === 'loading' ? t('loading') : t('empty'))
+        return h(
+          'div',
+          { style: S.list },
+          pendingSection(),
+          h('p', { style: S.notice }, props.state.status === 'loading' ? t('loading') : t('empty')),
+        )
       }
       return h(
         'div',
         { style: S.list },
         props.notice === '' ? null : h('p', { style: S.notice }, props.notice),
+        pendingSection(),
         flows.map((flow) => {
           const id = text(flow.id, '')
           const sessionId = readString(flow.sessionId)
@@ -1051,6 +2081,9 @@ window.__ModuleLoader__.load({
               { style: S.row },
               h('strong', { style: { ...S.mono, fontSize: 12 } }, id),
               h(StatusBadge, { status: flow.status, t }),
+              cause === ''
+                ? null
+                : h('span', { style: S.badgeWarn }, t('flow.causeBadge', { cause })),
               h(
                 'button',
                 {
@@ -1062,6 +2095,7 @@ window.__ModuleLoader__.load({
                 },
                 sessionId === '' ? t('flow.sessionPending') : t('flow.open'),
               ),
+              retryButton(flow, id),
               h(
                 'button',
                 {
@@ -1211,6 +2245,12 @@ window.__ModuleLoader__.load({
               events.map((record, index) => {
                 const subject = record.subject !== null && typeof record.subject === 'object' ? record.subject : null
                 const key = `${readString(record.ts)}-${readString(record.flowId)}-${index}`
+                const name = text(record.event, '-')
+                // The event name gets its own wording, so a retry and a
+                // source error read differently from the raw audit name.
+                const label = t(`events.event.${name}`)
+                const known = label !== `events.event.${name}`
+                const source = readString(record.source)
                 return h(
                   'div',
                   { key, style: S.event },
@@ -1218,7 +2258,21 @@ window.__ModuleLoader__.load({
                     'div',
                     { style: S.eventHead },
                     h('span', { style: { ...S.mono, fontSize: 11 } }, formatClock(record.ts)),
-                    h('strong', { style: { fontSize: 12 } }, text(record.event, '-')),
+                    h(
+                      'strong',
+                      {
+                        style: {
+                          fontSize: 12,
+                          color:
+                            name === 'source.error'
+                              ? 'var(--dsw-alias-state-error-primary)'
+                              : name === 'flow.retried'
+                                ? 'var(--dsw-alias-brand-primary)'
+                                : undefined,
+                        },
+                      },
+                      known ? label : name,
+                    ),
                     readString(record.flowId) === ''
                       ? null
                       : h('span', { style: { ...S.mono, fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } }, record.flowId),
@@ -1237,6 +2291,15 @@ window.__ModuleLoader__.load({
                           { style: { color: 'var(--dsw-alias-state-warn-primary)' } },
                           `${t('events.errorCause')}: ${record.errorCause}`,
                         ),
+                    source === ''
+                      ? null
+                      : h('span', null, `${t('events.source')}: ${source}`),
+                    name === 'flow.retried' && typeof record.round === 'number'
+                      ? h('span', null, t('events.event.flow.retried.detail', { round: record.round }))
+                      : null,
+                    name === 'source.error'
+                      ? h('span', null, t('events.event.source.error.detail'))
+                      : null,
                   ),
                   readString(record.detail) === '' ? null : h('p', { style: { margin: 0, fontSize: 11, overflowWrap: 'anywhere' } }, record.detail),
                 )
@@ -1274,6 +2337,19 @@ window.__ModuleLoader__.load({
       const [autoScroll, setAutoScroll] = React.useState(true)
       const [flowNotice, setFlowNotice] = React.useState('')
       const [sourceNotice, setSourceNotice] = React.useState('')
+      // The open source editor. It is null when no source is being edited.
+      const [editor, setEditor] = React.useState(null)
+      // The probe answers, by source id. A probe is read-only: it creates
+      // no session and changes nothing.
+      const [testResults, setTestResults] = React.useState({})
+      // The source id whose probe runs right now, empty when none does.
+      const [testing, setTesting] = React.useState('')
+      // The sources whose removal has been confirmed by a second click.
+      const [removing, setRemoving] = React.useState({})
+      // The flow id whose retry runs right now, empty when none does.
+      const [retrying, setRetrying] = React.useState('')
+      // The retry refusal codes, by flow id.
+      const [failedFlows, setFailedFlows] = React.useState({})
 
       const scrollRef = React.useRef(null)
       const autoScrollRef = React.useRef(true)
@@ -1461,6 +2537,231 @@ window.__ModuleLoader__.load({
       }
 
       /**
+       * Open the editor of one source.
+       *
+       * The form is seeded from the source view. A view that carries the
+       * definition pre-fills it; a view that carries only the identity
+       * opens an empty form, and an empty field means "keep the stored
+       * value" — the Host merges an update into the stored definition.
+       *
+       * @param {string} id - the source id
+       * @returns {void}
+       */
+      function editSource(id) {
+        const source = asList(sources.data).find((entry) => text(entry.id, '') === id)
+        const kind = source === undefined ? '' : text(source.kind, '')
+        if (!isUserSourceKind(kind)) {
+          setSourceNotice(t('source.builtinNote'))
+          return
+        }
+        setSourceNotice('')
+        setEditor({
+          id,
+          kind,
+          state: sourceFormState(definitionOfSource(source, kind), kind),
+          busy: false,
+        })
+      }
+
+      /**
+       * Open the editor of a new source.
+       *
+       * The kind is picked first: the form of one kind offers the fields
+       * of that kind, so there is nothing to fill in before the kind is
+       * known.
+       *
+       * @returns {void}
+       */
+      function newSource() {
+        setSourceNotice('')
+        setEditor({ id: '', kind: '', state: {}, busy: false })
+      }
+
+      /**
+       * Change one field of the open editor.
+       *
+       * @param {string} name - the field name
+       * @param {string} value - the new value
+       * @returns {void}
+       */
+      function changeEditorField(name, value) {
+        setEditor((current) => {
+          if (current === null) return current
+          return { ...current, state: { ...current.state, [name]: value } }
+        })
+      }
+
+      /**
+       * Change the kind of the source the open editor holds.
+       *
+       * The kind decides the fields, so the state is rebuilt: the fields
+       * of the old kind are not fields of the new one.
+       *
+       * @param {string} kind - the new kind
+       * @returns {void}
+       */
+      function changeEditorKind(kind) {
+        setEditor((current) => {
+          if (current === null) return current
+          if (current.id !== '') return current
+          return { ...current, kind, state: sourceFormState(null, kind) }
+        })
+      }
+
+      /**
+       * Save the source the open editor holds.
+       *
+       * A new source needs an id and a kind; the id is derived from the
+       * label when the reader did not type one, so the common case is two
+       * fields and a save.
+       *
+       * @returns {Promise<void>} resolves once the Host answered
+       */
+      async function submitEditor() {
+        if (editor === null) return
+        setEditor((current) => (current === null ? current : { ...current, busy: true }))
+        setSourceNotice('')
+        try {
+          if (editor.id === '') {
+            const kind = editor.kind === '' ? USER_SOURCE_KINDS[0] : editor.kind
+            const label = readFormValue(editor.state, 'label')
+            const id = sourceIdOf(label, kind)
+            const definition = sourceDefinitionOf(editor.state, kind, id)
+            await apiPost('/sources', { source: definition })
+            setEditor(null)
+            setSourceNotice(t('source.created', { id }))
+          } else {
+            const definition = sourceDefinitionOf(editor.state, editor.kind, editor.id)
+            await apiPost(`/sources/${encodeURIComponent(editor.id)}/update`, { source: definition })
+            setEditor(null)
+            setSourceNotice(t('source.updated', { id: editor.id }))
+          }
+          await loadSources()
+        } catch (error) {
+          setSourceNotice(
+            `${t('source.saveFailed')}: ${error instanceof Error ? error.message : String(error)}`,
+          )
+          setEditor((current) => (current === null ? current : { ...current, busy: false }))
+        }
+      }
+
+      /**
+       * Close the open editor.
+       *
+       * @returns {void}
+       */
+      function cancelEditor() {
+        setEditor(null)
+      }
+
+      /**
+       * Probe one source without creating a session.
+       *
+       * The probe is read-only: it asks the source's own probe and shows
+       * what came back. It never opens a flow.
+       *
+       * @param {string} id - the source id
+       * @returns {Promise<void>} resolves once the Host answered
+       */
+      async function testSource(id) {
+        setTesting(id)
+        setSourceNotice('')
+        try {
+          const payload = await apiPost(`/sources/${encodeURIComponent(id)}/test`)
+          setTestResults((current) => ({ ...current, [id]: probeView(payload, t) }))
+        } catch (error) {
+          setSourceNotice(
+            `${t('source.testFailed')}: ${error instanceof Error ? error.message : String(error)}`,
+          )
+        } finally {
+          setTesting((current) => (current === id ? '' : current))
+        }
+      }
+
+      /**
+       * Ask whether one source should really be removed.
+       *
+       * The removal needs a second click, so a stray click never deletes a
+       * source. A built-in source cannot be removed at all.
+       *
+       * @param {string} id - the source id
+       * @returns {void}
+       */
+      function askRemove(id) {
+        if (isBuiltinSourceId(id)) {
+          setSourceNotice(t('source.removeBuiltin'))
+          return
+        }
+        setRemoving((current) => ({ ...current, [id]: true }))
+      }
+
+      /**
+       * Remove one source.
+       *
+       * @param {string} id - the source id
+       * @returns {Promise<void>} resolves once the Host answered
+       */
+      async function removeSource(id) {
+        setSourceNotice('')
+        try {
+          await apiPost(`/sources/${encodeURIComponent(id)}/remove`)
+          setRemoving((current) => {
+            const next = { ...current }
+            delete next[id]
+            return next
+          })
+          setTestResults((current) => {
+            const next = { ...current }
+            delete next[id]
+            return next
+          })
+          setSourceNotice(t('source.removed', { id }))
+          await loadSources()
+        } catch (error) {
+          setSourceNotice(
+            `${t('source.removeFailed')}: ${error instanceof Error ? error.message : String(error)}`,
+          )
+        }
+      }
+
+      /**
+       * Retry the step one flow is waiting on.
+       *
+       * The retry re-runs the current step in a new round. Only a flow
+       * that waits for a human may be retried; the Host refuses the
+       * others, and the refusal says why.
+       *
+       * @param {string} id - the flow id
+       * @returns {Promise<void>} resolves once the Host answered
+       */
+      async function retryFlow(id) {
+        setRetrying(id)
+        setFlowNotice('')
+        try {
+          const payload = await apiPost(`/flows/${encodeURIComponent(id)}/retry`)
+          const answer = payload !== null && typeof payload === 'object' ? payload : {}
+          setFlowNotice(
+            t('flow.retryOk', {
+              flowId: text(answer.flowId, id),
+              step: text(answer.step, '-'),
+              round: typeof answer.round === 'number' ? String(answer.round) : '-',
+            }),
+          )
+          await loadFlows()
+        } catch (error) {
+          const code = error !== null && typeof error === 'object' ? readString(error.code) : ''
+          const reason = code === '' ? '' : t(`flow.retryCode.${code}`)
+          const detail = error instanceof Error ? error.message : String(error)
+          setFlowNotice(
+            `${t('flow.retryFailed')}: ${reason === '' ? detail : `${reason} (${code}) — ${detail}`}`,
+          )
+          setFailedFlows((current) => ({ ...current, [id]: code }))
+        } finally {
+          setRetrying((current) => (current === id ? '' : current))
+        }
+      }
+
+      /**
        * Open the native session of one flow.
        *
        * @param {string} sessionId - the session id
@@ -1511,7 +2812,20 @@ window.__ModuleLoader__.load({
         content = h(SourcesTab, {
           state: sources,
           workflows: workflowNames,
+          editor,
+          testResults,
+          testing,
+          removing,
           onToggle: (id, enabled) => { void toggleSource(id, enabled) },
+          onNew: newSource,
+          onEdit: editSource,
+          onEditorChange: changeEditorField,
+          onEditorKind: changeEditorKind,
+          onEditorSubmit: () => { void submitEditor() },
+          onEditorCancel: cancelEditor,
+          onTest: (id) => { void testSource(id) },
+          onRemoveAsk: askRemove,
+          onRemove: (id) => { void removeSource(id) },
           t,
         })
         content = h(
@@ -1527,7 +2841,10 @@ window.__ModuleLoader__.load({
           state: flows,
           causes,
           deliveries,
+          retrying,
+          failedFlows,
           notice: flowNotice,
+          onRetry: (id) => { void retryFlow(id) },
           onOpen: openSession,
           onFilterEvents: filterEvents,
           t,

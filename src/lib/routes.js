@@ -39,8 +39,10 @@
  *
  * - The ingest token. It is compared, never echoed: it never enters a
  *   response body, a log line, or an audit record.
- * - The run token of a dispatched step. It binds a native session to a step
- *   inside the host; the panel has no use for it.
+ * - The run token of a step the panel did not ask for. The trigger endpoint
+ *   never echoes the token of the step it opened, because the panel did not
+ *   ask for a step. The retry endpoint (P2-5) is the one exception: a retry
+ *   is a request for a named step, and the token of that step is the answer.
  *
  * ## Boundaries
  *
@@ -64,6 +66,9 @@
  * @module dsh-flowboard/src/lib/routes
  */
 
+import os from 'node:os'
+import pathModule from 'node:path'
+
 import {
   EventValidationError,
   LOOPBACK_SOURCE_ID,
@@ -72,6 +77,15 @@ import {
   checkLoopbackAndToken,
   tryNormalizeEvent,
 } from './sources.js'
+import { redactSecretKeys } from './http-poll.js'
+import {
+  FS_WATCH_KIND,
+  HTTP_POLL_KIND,
+  SourcesConfigError,
+  createSourcesConfigStore,
+  isBuiltinSourceId,
+  validateSourceDef,
+} from './sources-config.js'
 
 /* -------------------------------------------------------------------------- *
  * Constants
@@ -114,6 +128,28 @@ export const API_ENDPOINTS = Object.freeze([
   { method: 'GET', path: '/events', id: 'listEvents' },
   { method: 'GET', path: '/deliveries', id: 'listDeliveries' },
   { method: 'POST', path: '/trigger', id: 'trigger' },
+])
+
+/**
+ * The source-management endpoints of the API prefix (P2-1).
+ *
+ * These endpoints live in their own table because they need a **sources
+ * configuration store**: the panel can create, change and remove sources,
+ * so the source list is a file the user owns rather than a constant in the
+ * code. `POST /sources/:id/toggle` is the one source endpoint of the P1
+ * table — it existed before the store did, and it keeps working without
+ * one.
+ *
+ * Without a store the endpoints below refuse: `POST /sources` answers
+ * **405** (the resource offers `GET` only in that build) and the three
+ * per-source endpoints answer **501**. Neither pretends to have stored
+ * something.
+ */
+export const SOURCE_ENDPOINTS = Object.freeze([
+  { method: 'POST', path: '/sources', id: 'createSource' },
+  { method: 'POST', path: '/sources/:id/update', id: 'updateSource' },
+  { method: 'POST', path: '/sources/:id/remove', id: 'removeSource' },
+  { method: 'POST', path: '/sources/:id/test', id: 'testSource' },
 ])
 
 /* -------------------------------------------------------------------------- *
@@ -270,6 +306,41 @@ function normalizeAdmission(result) {
 }
 
 /**
+ * Read the Peer one admission answer admitted.
+ *
+ * The host answers `{ peer }` for an admitted request, and the Peer carries
+ * the principal of the caller. The legacy `requestRejection()` spelling
+ * answers a bare status and carries no Peer: the caller identity is then
+ * unknown, and an endpoint that fences on it must refuse.
+ *
+ * @param {unknown} result - the admission answer
+ * @returns {object | undefined} the Peer, or undefined when the answer carries none
+ */
+function readAdmissionPeer(result) {
+  if (!isPlainObject(result)) return undefined
+  const peer = result.peer
+  if (!isPlainObject(peer)) return undefined
+  return peer
+}
+
+/**
+ * Whether one Peer speaks for the owner of this Host.
+ *
+ * The owner is the local user. Every other principal — a share viewer, a
+ * remote caller — is somebody else, and an endpoint that only the owner may
+ * call must refuse them.
+ *
+ * @param {unknown} peer - the Peer of the admitted request
+ * @returns {boolean} true when the Peer speaks for the owner
+ */
+function isOwnerPeer(peer) {
+  if (!isPlainObject(peer)) return false
+  const principal = peer.principal
+  if (!isPlainObject(principal)) return false
+  return readString(principal.kind) === 'owner'
+}
+
+/**
  * Ask the connection service whether one request may proceed.
  *
  * Both spellings of the host API are accepted: the current `admit()` and the
@@ -279,31 +350,31 @@ function normalizeAdmission(result) {
  *
  * @param {unknown} connection - the connection service
  * @param {object} request - the inbound request
- * @returns {Denial | null} the refusal, or null when the request may proceed
+ * @returns {{ denial: Denial | null, peer: object | undefined }} the refusal and the Peer of the admitted request
  */
 function admitRequest(connection, request) {
-  if (!isPlainObject(connection)) return denialOf(503)
+  if (!isPlainObject(connection)) return { denial: denialOf(503), peer: undefined }
   const headers = request?.headers ?? {}
 
   if (typeof connection.requestRejection === 'function') {
     try {
-      return normalizeAdmission(connection.requestRejection({ headers }))
+      const result = connection.requestRejection({ headers })
+      return { denial: normalizeAdmission(result), peer: readAdmissionPeer(result) }
     } catch {
-      return denialOf(503)
+      return { denial: denialOf(503), peer: undefined }
     }
   }
 
   if (typeof connection.admit === 'function') {
     try {
-      return normalizeAdmission(
-        connection.admit({ headers, method: request?.method, url: request?.url }),
-      )
+      const result = connection.admit({ headers, method: request?.method, url: request?.url })
+      return { denial: normalizeAdmission(result), peer: readAdmissionPeer(result) }
     } catch {
-      return denialOf(503)
+      return { denial: denialOf(503), peer: undefined }
     }
   }
 
-  return denialOf(503)
+  return { denial: denialOf(503), peer: undefined }
 }
 
 /* -------------------------------------------------------------------------- *
@@ -526,6 +597,10 @@ function parseLimit(raw) {
  * @param {{ handleEvent: (event: object) => Promise<object>, getFlowRecords: () => object[], getFlows?: () => Map<string, object> }} deps.executor - the step executor
  * @param {string} [deps.ingestToken] - the token of the loopback ingress source
  * @param {unknown} [deps.logger] - the logger used for warnings
+ * @param {{ load: () => object, save: (config: object) => Promise<void>, update: (mutate: (config: object) => unknown) => Promise<object>, file?: string }} [deps.sourcesConfig] - the sources configuration store (P2-1); without it the source-management endpoints refuse
+ * @param {string} [deps.sourcesConfigDir] - the directory the sources configuration lives in; used when no store is handed in
+ * @param {(source: object) => Promise<object>} [deps.probeHttpPoll] - the read-only probe of an `http-poll` source (P2-2)
+ * @param {(source: object) => Promise<object>} [deps.probeFsWatch] - the read-only probe of an `fs-watch` source (P2-3)
  * @returns {{ routes: object[], dispose: () => void }} the registered routes and their disposer
  */
 export function createRoutes(deps = {}) {
@@ -538,6 +613,28 @@ export function createRoutes(deps = {}) {
   const executor = deps.executor
   const ingestToken = typeof deps.ingestToken === 'string' ? deps.ingestToken : ''
   const logger = deps.logger ?? ctx?.logger
+  const probeHttpPoll = typeof deps.probeHttpPoll === 'function' ? deps.probeHttpPoll : undefined
+  const probeFsWatch = typeof deps.probeFsWatch === 'function' ? deps.probeFsWatch : undefined
+
+  /**
+   * The sources configuration store.
+   *
+   * Three ways to get one, in order of authority: the store handed in
+   * directly, the store built from the directory the caller named, and no
+   * store at all. The last case is the P1 build: the route layer keeps
+   * answering the endpoints it always answered, and the new ones refuse.
+   *
+   * @returns {{ load: () => object, save: (config: object) => Promise<void>, update: (mutate: (config: object) => unknown) => Promise<object>, file?: string } | null} the store, or null
+   */
+  function resolveSourcesConfig() {
+    if (isPlainObject(deps.sourcesConfig) && typeof deps.sourcesConfig.load === 'function') {
+      return deps.sourcesConfig
+    }
+    if (typeof deps.sourcesConfigDir === 'string' && deps.sourcesConfigDir.trim() !== '') {
+      return createSourcesConfigStore(deps.sourcesConfigDir)
+    }
+    return null
+  }
 
   if (!isPlainObject(executor) || typeof executor.handleEvent !== 'function') {
     throw new TypeError('createRoutes requires an executor with a handleEvent() method')
@@ -571,37 +668,259 @@ export function createRoutes(deps = {}) {
    * ---------------------------------------------------------------------- */
 
   /**
+   * The definition of one source, redacted for the panel.
+   *
+   * The panel pre-fills its edit form with this definition, so the operator
+   * sees what is configured — but never a credential and never the secret
+   * part of a URL:
+   *
+   * - a `url` loses its `user:password@` part;
+   * - `headers`, `body` and `condition.value` are walked key by key, and a
+   *   key that holds a credential is replaced by a placeholder;
+   * - `tokenEnv` and `tokenHeader.env` keep their **name** — the panel has
+   *   to be able to say which variable to set;
+   * - `workspacePath` and `watch` keep their absolute path, and `watch` also
+   *   gets a relative form, because a relative path is what the panel shows.
+   *
+   * @param {object} source - the source of the configuration
+   * @returns {object} the redacted definition
+   */
+  function toRedactedDefinition(source) {
+    const definition = {}
+    for (const [key, value] of Object.entries(isPlainObject(source) ? source : {})) {
+      if (key === 'error') continue
+      if (key === 'tokenEnv' || key === 'tokenHeader') {
+        definition[key] = value
+        continue
+      }
+      definition[key] = redactSecretKeys(value)
+    }
+
+    const url = readString(definition.url)
+    if (url !== undefined) definition.url = stripUrlCredentials(url)
+
+    const header = definition.tokenHeader
+    if (isPlainObject(header)) {
+      const safe = {}
+      if (readString(header.name) !== undefined) safe.name = readString(header.name)
+      if (readString(header.env) !== undefined) safe.env = readString(header.env)
+      definition.tokenHeader = safe
+    }
+
+    const watch = readString(definition.watch)
+    if (watch !== undefined) definition.watchRelative = watchRelativeOf(watch, readString(definition.workspacePath))
+
+    return definition
+  }
+
+  /**
+   * The relative form of a watched directory.
+   *
+   * The relative form is relative to the workspace when the workspace holds
+   * the directory, and to the home directory otherwise.
+   *
+   * @param {string} watch - the absolute watched directory
+   * @param {string | undefined} workspacePath - the workspace directory
+   * @returns {string} the relative path
+   */
+  function watchRelativeOf(watch, workspacePath) {
+    const bases = []
+    if (workspacePath !== undefined) bases.push(workspacePath)
+    bases.push(os.homedir())
+    for (const base of bases) {
+      const relative = pathModule.relative(pathModule.resolve(base), pathModule.resolve(watch))
+      if (relative === '') continue
+      if (relative.startsWith('..') || pathModule.isAbsolute(relative)) continue
+      return relative.split(pathModule.sep).join('/')
+    }
+    return pathModule.basename(pathModule.resolve(watch))
+  }
+
+  /**
+   * Remove the credentials from a URL.
+   *
+   * The `user:password@` part of a URL is a credential. The rest of the URL
+   * stays: the operator has to see the address they configured.
+   *
+   * @param {string} value - the URL
+   * @returns {string} the URL without its credentials
+   */
+  function stripUrlCredentials(value) {
+    try {
+      const url = new URL(value)
+      url.username = ''
+      url.password = ''
+      return url.toString()
+    } catch {
+      return value
+    }
+  }
+
+  /**
+   * Render one source of the configuration as the panel's view.
+   *
+   * The view never carries a credential: the definitions only ever hold the
+   * *name* of an environment variable, and anything else that looks like a
+   * secret is redacted on the way out.
+   *
+   * @param {object} source - the source of the configuration
+   * @param {object} [stats] - the registry bookkeeping of that source
+   * @returns {object} the view
+   */
+  function toSourceView(source, stats) {
+    const view = {
+      id: readString(source?.id) ?? '',
+      kind: readString(source?.kind) ?? '',
+      label: readString(source?.label) ?? readString(source?.id) ?? '',
+      enabled: source?.enabled !== false,
+      lastEventAt: typeof stats?.lastEventAt === 'number' ? stats.lastEventAt : null,
+      lastError: readString(stats?.lastError) ?? null,
+      eventCount: typeof stats?.eventCount === 'number' ? stats.eventCount : 0,
+    }
+    if (readString(source?.error) !== undefined) view.error = readString(source.error)
+
+    const tokenEnvName = readString(source?.tokenHeader?.env) ?? readString(source?.tokenEnv)
+    if (tokenEnvName !== undefined) view.tokenEnvName = tokenEnvName
+    view.tokenEnvConfigured = tokenEnvName !== undefined
+
+    // The built-in sources carry only their label and their flag; there is
+    // nothing else for the panel to pre-fill.
+    if (isBuiltinSourceId(view.id)) {
+      view.definition = { label: view.label, enabled: view.enabled }
+    } else {
+      view.definition = toRedactedDefinition(source)
+    }
+
+    return view
+  }
+
+  /**
+   * Read the bookkeeping the registry keeps about one source.
+   *
+   * @param {string} id - the source id
+   * @returns {object | undefined} the bookkeeping
+   */
+  function sourceStatsOf(id) {
+    if (typeof sources?.listSourceInfo !== 'function') return undefined
+    const listed = sources.listSourceInfo()
+    if (!Array.isArray(listed)) return undefined
+    return listed.find((entry) => readString(entry?.id) === id)
+  }
+
+  /**
    * Answer the sources list.
+   *
+   * With a configuration store the answer comes from the file: the built-in
+   * sources plus the user sources, each with the `error` field when its
+   * definition is not usable. Without one the answer comes from the
+   * registry, which is the P1 behaviour.
    *
    * @param {object} response - the outbound response
    * @returns {void}
    */
   function listSources(response) {
-    const listed = typeof sources?.listSourceInfo === 'function' ? sources.listSourceInfo() : []
-    respondOk(response, Array.isArray(listed) ? listed : [])
+    const configStore = resolveSourcesConfig()
+    if (configStore === null) {
+      const listed = typeof sources?.listSourceInfo === 'function' ? sources.listSourceInfo() : []
+      respondOk(response, Array.isArray(listed) ? listed : [])
+      return
+    }
+
+    let config
+    try {
+      config = configStore.load()
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      respondError(response, 500, 'internal_error', `the sources configuration could not be read: ${detail}`)
+      return
+    }
+
+    const list = Array.isArray(config?.sources) ? config.sources : []
+    const views = list.map((source) => {
+      const view = toSourceView(source, sourceStatsOf(readString(source?.id) ?? ''))
+      // The last fence: the values of the environment variables the source
+      // points at are scrubbed out of the whole view, so a definition that
+      // quotes a credential somewhere the redactor does not recognize still
+      // cannot leak it.
+      return scrubSecretValues(view, referencedSecretValues(source))
+    })
+    respondOk(response, views)
   }
 
   /**
    * Answer the source toggle.
    *
+   * With a configuration store the new state is written to the file, so it
+   * survives a restart; the registry is told as well, so the running build
+   * agrees with the file. Without one the registry alone decides, which is
+   * the P1 behaviour.
+   *
    * @param {object} response - the outbound response
    * @param {string} id - the source id
    * @param {object} body - the request body
-   * @returns {void}
+   * @returns {Promise<void>} resolves once the response is written
    */
-  function toggleSource(response, id, body) {
+  async function toggleSource(response, id, body) {
     const enabled = body.enabled
     if (typeof enabled !== 'boolean') {
       respondError(response, 400, 'invalid_request', 'enabled must be a boolean')
       return
     }
-    const known = typeof sources?.has === 'function' ? sources.has(id) : sourceIsKnown(id)
-    if (!known) {
+
+    const configStore = resolveSourcesConfig()
+    if (configStore === null) {
+      const known = typeof sources?.has === 'function' ? sources.has(id) : sourceIsKnown(id)
+      if (!known) {
+        respondError(response, 404, 'not_found', `unknown source: ${id}`)
+        return
+      }
+      const applied = sources.setEnabled(id, enabled)
+      respondOk(response, { id, enabled: applied === true })
+      return
+    }
+
+    let stored
+    try {
+      stored = await configStore.update((config) => {
+        const source = findSource(config, id)
+        if (source === undefined) return config
+        source.enabled = enabled
+        return config
+      })
+    } catch (error) {
+      respondError(response, 500, 'internal_error', configErrorMessage(error))
+      return
+    }
+
+    const source = findSource(stored, id)
+    if (source === undefined) {
       respondError(response, 404, 'not_found', `unknown source: ${id}`)
       return
     }
-    const applied = sources.setEnabled(id, enabled)
-    respondOk(response, { id, enabled: applied === true })
+
+    // The registry is told as well, so the running build agrees with the
+    // file. A registry that does not know the source is not an error: the
+    // file is the truth.
+    if (typeof sources?.setEnabled === 'function') {
+      try {
+        sources.setEnabled(id, source.enabled === true)
+      } catch {
+        // A registry that throws must not undo a write that already landed.
+      }
+    }
+    respondOk(response, { id, enabled: source.enabled === true })
+  }
+
+  /**
+   * Find one source in the loaded configuration.
+   *
+   * @param {object} config - the loaded configuration
+   * @param {string} id - the source id
+   * @returns {object | undefined} the source
+   */
+  function findSource(config, id) {
+    const list = Array.isArray(config?.sources) ? config.sources : []
+    return list.find((entry) => readString(entry?.id) === id)
   }
 
   /**
@@ -615,6 +934,444 @@ export function createRoutes(deps = {}) {
     const listed = sources.listSourceInfo()
     if (!Array.isArray(listed)) return false
     return listed.some((entry) => readString(entry?.id) === id)
+  }
+
+  /**
+   * The message of a failed configuration write.
+   *
+   * The message never carries a value: the definition that failed may hold
+   * the very literal the validator refused.
+   *
+   * @param {unknown} error - the failure
+   * @returns {string} the message
+   */
+  function configErrorMessage(error) {
+    if (error instanceof SourcesConfigError) return error.message
+    if (error instanceof Error) return error.message
+    return 'the sources configuration could not be written'
+  }
+
+  /**
+   * The values of the environment variables one source references.
+   *
+   * A definition only ever names a credential; it never holds one. But a
+   * probe that echoes a response body could put the credential back into the
+   * answer under a key that does not look like a secret, so the values the
+   * source points at are collected here and scrubbed out of the answer.
+   *
+   * @param {object} source - the source definition
+   * @returns {string[]} the referenced values
+   */
+  function referencedSecretValues(source) {
+    const names = []
+    const tokenEnv = readString(source?.tokenEnv)
+    if (tokenEnv !== undefined) names.push(tokenEnv)
+    const headerEnv = readString(source?.tokenHeader?.env)
+    if (headerEnv !== undefined) names.push(headerEnv)
+
+    const values = []
+    for (const name of names) {
+      let value
+      try {
+        value = process.env?.[name]
+      } catch {
+        value = undefined
+      }
+      // A short value would scrub ordinary text, so it is left alone.
+      if (typeof value === 'string' && value.length >= 8) values.push(value)
+    }
+    return values
+  }
+
+  /**
+   * Remove the given secrets from a payload.
+   *
+   * @param {unknown} payload - the payload
+   * @param {string[]} values - the secrets to remove
+   * @returns {unknown} the payload, without the secrets
+   */
+  function scrubSecretValues(payload, values) {
+    if (values.length === 0) return payload
+    let text
+    try {
+      text = JSON.stringify(payload)
+    } catch {
+      return payload
+    }
+    let scrubbed = text
+    for (const value of values) {
+      if (value === '') continue
+      scrubbed = scrubbed.split(value).join('[redacted]')
+    }
+    try {
+      return JSON.parse(scrubbed)
+    } catch {
+      // The scrubbed text is not JSON any more: the payload is dropped
+      // rather than answered with something half-scrubbed.
+      return { ok: false, error: 'the probe answer could not be scrubbed' }
+    }
+  }
+
+  /**
+   * Answer the source creation.
+   *
+   * The body is a source definition; it is validated before anything is
+   * written, and a definition that holds a literal credential is refused.
+   *
+   * @param {object} response - the outbound response
+   * @param {object} body - the request body
+   * @returns {Promise<void>} resolves once the response is written
+   */
+  async function createSource(response, body) {
+    const configStore = resolveSourcesConfig()
+    if (configStore === null) {
+      respondError(
+        response,
+        501,
+        'not_implemented',
+        'this build cannot store source definitions: the sources configuration is not available',
+      )
+      return
+    }
+
+    const definition = isPlainObject(body.source) ? body.source : body
+    const validated = validateSourceDef(definition, { mode: 'create' })
+    if (!validated.ok) {
+      respondError(response, 400, 'invalid_request', validated.errors.join('; '))
+      return
+    }
+
+    let stored
+    try {
+      stored = await configStore.update((config) => {
+        const list = Array.isArray(config?.sources) ? config.sources : []
+        if (list.some((entry) => readString(entry?.id) === validated.source.id)) return config
+        return { ...config, sources: [...list, validated.source] }
+      })
+    } catch (error) {
+      respondError(response, 500, 'internal_error', configErrorMessage(error))
+      return
+    }
+
+    const source = findSource(stored, validated.source.id)
+    if (source === undefined) {
+      respondError(response, 500, 'internal_error', 'the source could not be stored')
+      return
+    }
+    respondOk(response, toSourceView(source, sourceStatsOf(validated.source.id)), 201)
+  }
+
+  /**
+   * Answer the source update.
+   *
+   * A built-in source keeps its id and its kind: only its label and its
+   * enabled flag may change. A user source keeps its id and its kind too —
+   * a kind change would silently swap the source's whole meaning.
+   *
+   * @param {object} response - the outbound response
+   * @param {string} id - the source id
+   * @param {object} body - the request body
+   * @returns {Promise<void>} resolves once the response is written
+   */
+  async function updateSource(response, id, body) {
+    const configStore = resolveSourcesConfig()
+    if (configStore === null) {
+      respondError(
+        response,
+        501,
+        'not_implemented',
+        'this build cannot store source definitions: the sources configuration is not available',
+      )
+      return
+    }
+
+    let config
+    try {
+      config = configStore.load()
+    } catch (error) {
+      respondError(response, 500, 'internal_error', configErrorMessage(error))
+      return
+    }
+
+    const previous = findSource(config, id)
+    if (previous === undefined) {
+      respondError(response, 404, 'not_found', `unknown source: ${id}`)
+      return
+    }
+
+    const definition = isPlainObject(body.source) ? body.source : body
+    const validated = validateSourceDef(definition, { mode: 'update', previous })
+    if (!validated.ok) {
+      respondError(response, 400, 'invalid_request', validated.errors.join('; '))
+      return
+    }
+
+    let stored
+    try {
+      stored = await configStore.update((current) => {
+        const list = Array.isArray(current?.sources) ? current.sources : []
+        const index = list.findIndex((entry) => readString(entry?.id) === id)
+        if (index === -1) return current
+        const next = [...list]
+        next[index] = validated.source
+        return { ...current, sources: next }
+      })
+    } catch (error) {
+      respondError(response, 500, 'internal_error', configErrorMessage(error))
+      return
+    }
+
+    const source = findSource(stored, id)
+    if (source === undefined) {
+      respondError(response, 404, 'not_found', `unknown source: ${id}`)
+      return
+    }
+    respondOk(response, toSourceView(source, sourceStatsOf(id)))
+  }
+
+  /**
+   * Answer the source removal.
+   *
+   * The built-in sources cannot be removed: they are part of the plugin, not
+   * part of the user's configuration.
+   *
+   * @param {object} response - the outbound response
+   * @param {string} id - the source id
+   * @returns {Promise<void>} resolves once the response is written
+   */
+  async function removeSource(response, id) {
+    const configStore = resolveSourcesConfig()
+    if (configStore === null) {
+      respondError(
+        response,
+        501,
+        'not_implemented',
+        'this build cannot store source definitions: the sources configuration is not available',
+      )
+      return
+    }
+
+    if (isBuiltinSourceId(id)) {
+      respondError(response, 409, 'conflict', `the built-in source "${id}" cannot be removed`)
+      return
+    }
+
+    let config
+    try {
+      config = configStore.load()
+    } catch (error) {
+      respondError(response, 500, 'internal_error', configErrorMessage(error))
+      return
+    }
+
+    if (findSource(config, id) === undefined) {
+      respondError(response, 404, 'not_found', `unknown source: ${id}`)
+      return
+    }
+
+    let stored
+    try {
+      stored = await configStore.update((current) => {
+        const list = Array.isArray(current?.sources) ? current.sources : []
+        return { ...current, sources: list.filter((entry) => readString(entry?.id) !== id) }
+      })
+    } catch (error) {
+      respondError(response, 500, 'internal_error', configErrorMessage(error))
+      return
+    }
+
+    respondOk(response, { id, removed: findSource(stored, id) === undefined })
+  }
+
+  /**
+   * Build the answer of the source test.
+   *
+   * The envelope is **closed and shared** by both kinds of source:
+   *
+   * ```json
+   * {
+   *   "id": "src-1",
+   *   "ok": true,
+   *   "latencyMs": 12,
+   *   "status": 200,
+   *   "bytes": 42,
+   *   "matched": 3,
+   *   "total": 5,
+   *   "preview": [ … ],
+   *   "alive": true,
+   *   "watch": "/abs/path",
+   *   "watchRelative": "rel/path",
+   *   "recentChanges": [ … ],
+   *   "error": { "code": "timeout", "message": "…" }
+   * }
+   * ```
+   *
+   * Every key except `id`, `ok` and `latencyMs` is optional and is dropped
+   * when the probe did not report it — or reported it in the wrong shape. A
+   * key of the wrong type is **dropped**, never coerced: a probe that
+   * answers `status: "200"` does not get a fake status.
+   *
+   * The old shapes are still understood: a probe that answers a `preview` as
+   * a string or an `error` as a string is adapted to the envelope.
+   *
+   * @param {string} id - the source id
+   * @param {object} outcome - what the probe returned
+   * @param {boolean} ok - whether the probe worked
+   * @param {number} latencyMs - how long the probe took, measured by the route layer
+   * @returns {object} the answer
+   */
+  function toProbeView(id, outcome, ok, latencyMs) {
+    const view = { id, ok, latencyMs }
+    const source = isPlainObject(outcome) ? outcome : {}
+
+    if (typeof source.status === 'number') view.status = source.status
+    if (typeof source.bytes === 'number') view.bytes = source.bytes
+    if (typeof source.matched === 'number') view.matched = source.matched
+    if (typeof source.total === 'number') view.total = source.total
+    if (typeof source.alive === 'boolean') view.alive = source.alive
+
+    const watch = readString(source.watch)
+    if (watch !== undefined) view.watch = watch
+    const watchRelative = readString(source.watchRelative)
+    if (watchRelative !== undefined) view.watchRelative = watchRelative
+
+    if (Array.isArray(source.recentChanges)) {
+      view.recentChanges = source.recentChanges
+        .filter((item) => typeof item === 'string')
+        .slice(0, 10)
+    }
+
+    // The preview is a glimpse, not a copy: at most two entries, each cut
+    // short.
+    if (Array.isArray(source.preview)) {
+      view.preview = source.preview.slice(0, 2).map((item) => previewTextOf(item))
+    } else if (typeof source.preview === 'string') {
+      view.preview = [source.preview.slice(0, 500)]
+    }
+
+    const error = probeErrorOf(source.error)
+    if (error !== undefined) {
+      view.error = error
+      // The panel reads the error as a plain string (client.js reads
+      // `answer.error` with its string reader), so the reason is also
+      // answered as text. The object stays the contract; the string is the
+      // mirror that keeps the reason visible.
+      view.errorMessage = error.message
+    }
+
+    return view
+  }
+
+  /**
+   * Turn one preview entry into text.
+   *
+   * The entry is redacted before it is shortened: a preview that echoes a
+   * response body may carry a credential under a key that does not look like
+   * one.
+   *
+   * @param {unknown} item - the entry
+   * @returns {string} the text, cut short
+   */
+  function previewTextOf(item) {
+    if (typeof item === 'string') return item.slice(0, 500)
+    try {
+      return JSON.stringify(redactSecretKeys(item), null, 2).slice(0, 500)
+    } catch {
+      return String(item).slice(0, 500)
+    }
+  }
+
+  /**
+   * Read the error of a probe answer.
+   *
+   * The envelope carries an object `{ code, message }`. A probe that answers
+   * a plain string is adapted: the code is `probe_failed`.
+   *
+   * @param {unknown} value - the error the probe reported
+   * @returns {{ code: string, message: string } | undefined} the error
+   */
+  function probeErrorOf(value) {
+    if (isPlainObject(value)) {
+      const message = readString(value.message)
+      if (message === undefined) return undefined
+      return { code: readString(value.code) ?? 'probe_failed', message }
+    }
+    if (typeof value === 'string') {
+      const message = value.trim()
+      if (message === '') return undefined
+      return { code: 'probe_failed', message }
+    }
+    return undefined
+  }
+
+  /**
+   * Answer the source test.
+   *
+   * The probe is **read-only**: it never opens a flow and never creates a
+   * session. It asks the source's own probe — `probeHttpPoll` for an
+   * `http-poll` source, `probeFsWatch` for an `fs-watch` source — and
+   * answers with what came back. The answer is redacted, so a probe that
+   * echoes a response header never puts a credential in the panel.
+   *
+   * @param {object} response - the outbound response
+   * @param {string} id - the source id
+   * @returns {Promise<void>} resolves once the response is written
+   */
+  async function testSource(response, id) {
+    const configStore = resolveSourcesConfig()
+    if (configStore === null) {
+      respondError(
+        response,
+        501,
+        'not_implemented',
+        'this build cannot test source definitions: the sources configuration is not available',
+      )
+      return
+    }
+
+    let config
+    try {
+      config = configStore.load()
+    } catch (error) {
+      respondError(response, 500, 'internal_error', configErrorMessage(error))
+      return
+    }
+
+    const source = findSource(config, id)
+    if (source === undefined) {
+      respondError(response, 404, 'not_found', `unknown source: ${id}`)
+      return
+    }
+
+    const kind = readString(source.kind)
+    const probe = kind === HTTP_POLL_KIND ? probeHttpPoll : kind === FS_WATCH_KIND ? probeFsWatch : undefined
+    if (probe === undefined) {
+      respondError(
+        response,
+        501,
+        'not_implemented',
+        `testing a source of kind "${kind ?? 'unknown'}" is not implemented in this build`,
+      )
+      return
+    }
+
+    let outcome
+    let latencyMs
+    try {
+      // The route layer measures the latency: a probe that answers its own
+      // latency would be a number nobody can trust.
+      const started = Date.now()
+      outcome = await probe({ ...source })
+      latencyMs = Math.max(0, Date.now() - started)
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      const view = toProbeView(id, { error: { code: 'probe_failed', message: detail } }, false, 0)
+      respondOk(response, scrubSecretValues(view, referencedSecretValues(source)))
+      return
+    }
+
+    const view = toProbeView(id, isPlainObject(outcome) ? outcome : {}, outcome?.ok !== false, latencyMs)
+    respondOk(response, scrubSecretValues(view, referencedSecretValues(source)))
   }
 
   /**
@@ -680,21 +1437,60 @@ export function createRoutes(deps = {}) {
   /**
    * Answer the flow retry request.
    *
-   * Retrying a step is P2 work. The endpoint exists so the panel can be told
-   * the truth instead of silently doing nothing: it refuses with **501** and
-   * says why.
+   * The retry re-runs the step the flow is waiting on. The executor owns the
+   * decision — which flows may be retried, and what a retry means — so this
+   * handler only maps its answer onto the HTTP envelope:
+   *
+   * | outcome | status | code |
+   * | --- | --- | --- |
+   * | the step runs again | 200 | — |
+   * | no flow carries the id | 404 | `unknown_flow` |
+   * | the flow is running, or a retry is in flight | 409 | `flow_busy` |
+   * | the flow is finished, abandoned, or not retryable | 409 | `flow_not_retryable` |
+   * | the retry was accepted but the step could not start | 409 | `retry_failed` |
    *
    * @param {object} response - the outbound response
    * @param {string} id - the flow id
-   * @returns {void}
+   * @returns {Promise<void>} resolves once the response is written
    */
-  function retryFlow(response, id) {
-    respondError(
-      response,
-      501,
-      'not_implemented',
-      `retrying flow "${id}" is not implemented in this build: re-running a step is P2 work, and this endpoint refuses instead of pretending to succeed`,
-    )
+  async function retryFlow(response, id) {
+    if (typeof executor.retryFlow !== 'function') {
+      respondError(
+        response,
+        501,
+        'not_implemented',
+        `retrying flow "${id}" is not implemented in this build: the executor carries no retryFlow()`,
+      )
+      return
+    }
+
+    let outcome
+    try {
+      outcome = await executor.retryFlow(id)
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      respondError(response, 500, 'internal_error', `the retry could not be handled: ${detail}`)
+      return
+    }
+
+    if (!isPlainObject(outcome) || outcome.ok !== true) {
+      const code = readString(outcome?.code) ?? 'internal_error'
+      const detail = readString(outcome?.detail) ?? `flow "${id}" could not be retried`
+      const status = code === 'unknown_flow' ? 404 : 409
+      respondError(response, status, code, detail)
+      return
+    }
+
+    // The answer carries the flow, the step, the round and the run token:
+    // the panel shows which step is running now, and the token is what binds
+    // that step to its native session.
+    respondOk(response, {
+      flowId: readString(outcome.flowId) ?? id,
+      step: readString(outcome.step) ?? null,
+      round: typeof outcome.round === 'number' ? outcome.round : null,
+      runToken: readString(outcome.runToken) ?? null,
+      sessionId: readString(outcome.sessionId) ?? null,
+    })
   }
 
   /**
@@ -833,7 +1629,7 @@ export function createRoutes(deps = {}) {
    * @returns {Promise<void>} resolves once the response is written
    */
   async function handleApi(request, response) {
-    const denial = admitRequest(connection, request)
+    const { denial, peer } = admitRequest(connection, request)
     if (denial !== null) {
       respondError(response, denial.status, denial.code, denial.message)
       return
@@ -865,13 +1661,29 @@ export function createRoutes(deps = {}) {
     const head = segments[0]
 
     if (head === 'sources' && segments.length === 1) {
-      if (method !== 'GET') {
+      if (method === 'GET') {
         drainRequest(request)
-        methodNotAllowed(response, 'GET')
+        listSources(response)
+        return
+      }
+      if (method === 'POST') {
+        // Without a configuration store the resource offers `GET` only, so
+        // the creation endpoint is not there at all.
+        if (resolveSourcesConfig() === null) {
+          drainRequest(request)
+          methodNotAllowed(response, 'GET')
+          return
+        }
+        const body = await readJsonBody(request)
+        if (!body.ok) {
+          respondError(response, body.status, body.code, body.message)
+          return
+        }
+        await createSource(response, body.value)
         return
       }
       drainRequest(request)
-      listSources(response)
+      methodNotAllowed(response, resolveSourcesConfig() === null ? 'GET' : 'GET, POST')
       return
     }
 
@@ -886,7 +1698,44 @@ export function createRoutes(deps = {}) {
         respondError(response, body.status, body.code, body.message)
         return
       }
-      toggleSource(response, decodeURIComponent(segments[1]), body.value)
+      await toggleSource(response, decodeURIComponent(segments[1]), body.value)
+      return
+    }
+
+    if (head === 'sources' && segments.length === 3 && segments[2] === 'update') {
+      if (method !== 'POST') {
+        drainRequest(request)
+        methodNotAllowed(response, 'POST')
+        return
+      }
+      const body = await readJsonBody(request)
+      if (!body.ok) {
+        respondError(response, body.status, body.code, body.message)
+        return
+      }
+      await updateSource(response, decodeURIComponent(segments[1]), body.value)
+      return
+    }
+
+    if (head === 'sources' && segments.length === 3 && segments[2] === 'remove') {
+      if (method !== 'POST') {
+        drainRequest(request)
+        methodNotAllowed(response, 'POST')
+        return
+      }
+      drainRequest(request)
+      await removeSource(response, decodeURIComponent(segments[1]))
+      return
+    }
+
+    if (head === 'sources' && segments.length === 3 && segments[2] === 'test') {
+      if (method !== 'POST') {
+        drainRequest(request)
+        methodNotAllowed(response, 'POST')
+        return
+      }
+      drainRequest(request)
+      await testSource(response, decodeURIComponent(segments[1]))
       return
     }
 
@@ -918,7 +1767,21 @@ export function createRoutes(deps = {}) {
         methodNotAllowed(response, 'POST')
         return
       }
-      retryFlow(response, decodeURIComponent(segments[1]))
+      // A retry is the owner's call: it re-runs a step and opens a native
+      // session. An agent or another principal may read the panel, but it
+      // may not start work on the owner's behalf.
+      if (!isOwnerPeer(peer)) {
+        drainRequest(request)
+        respondError(
+          response,
+          403,
+          'forbidden',
+          'only the owner of this host may retry a flow',
+        )
+        return
+      }
+      drainRequest(request)
+      await retryFlow(response, decodeURIComponent(segments[1]))
       return
     }
 
