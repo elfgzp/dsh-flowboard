@@ -73,14 +73,22 @@ after(() => {
 })
 
 describe('emptyState', () => {
-  it('carries the current version and the four sections', () => {
+  it('carries the current version and the five sections', () => {
     const state = emptyState()
     assert.equal(state.version, STATE_VERSION)
-    assert.deepEqual(Object.keys(state).sort(), ['dedupe', 'flows', 'pendingRuns', 'receipts', 'version'])
+    assert.deepEqual(Object.keys(state).sort(), [
+      'dedupe',
+      'deliveries',
+      'flows',
+      'pendingRuns',
+      'receipts',
+      'version',
+    ])
     assert.deepEqual(state.flows, {})
     assert.deepEqual(state.pendingRuns, {})
     assert.deepEqual(state.dedupe, {})
     assert.deepEqual(state.receipts, {})
+    assert.deepEqual(state.deliveries, {})
   })
 })
 

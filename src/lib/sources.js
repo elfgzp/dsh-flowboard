@@ -46,6 +46,7 @@
  *   subject: { kind, id, attrs? },
  *   title, prompt, workspacePath,
  *   agentPreset?, permissionPreset?, workflow?,
+ *   model?: { provider, model, reasoningEffort?, maxTokens? },
  *   dedupeKey?, payload?
  * }
  * ```
@@ -259,6 +260,35 @@ export function normalizeEvent(raw, options = {}) {
     else optionalStrings[field] = value
   }
 
+  // The model selection is optional and closed: a provider route, a model
+  // id, and an optional reasoning effort and output cap. A step definition
+  // that names a model wins over the event's, so the event's model is only
+  // the fallback.
+  let model
+  if (raw.model !== undefined) {
+    if (!isPlainObject(raw.model)) {
+      issues.push('model must be an object when present')
+    } else {
+      const provider = readString(raw.model.provider)
+      const modelId = readString(raw.model.model)
+      if (provider === undefined) issues.push('model.provider must be a non-empty string when present')
+      if (modelId === undefined) issues.push('model.model must be a non-empty string when present')
+      if (provider !== undefined && modelId !== undefined) {
+        model = { provider, model: modelId }
+        const effort = readString(raw.model.reasoningEffort)
+        if (effort !== undefined) model.reasoningEffort = effort
+        const maxTokens = raw.model.maxTokens
+        if (maxTokens !== undefined) {
+          if (typeof maxTokens !== 'number' || !Number.isInteger(maxTokens) || maxTokens <= 0) {
+            issues.push('model.maxTokens must be a positive integer when present')
+          } else {
+            model.maxTokens = maxTokens
+          }
+        }
+      }
+    }
+  }
+
   let dedupeKey
   if (raw.dedupeKey !== undefined) {
     dedupeKey = readString(raw.dedupeKey)
@@ -285,6 +315,7 @@ export function normalizeEvent(raw, options = {}) {
     prompt,
     workspacePath,
     ...optionalStrings,
+    ...(model === undefined ? {} : { model }),
     dedupeKey: dedupeKey ?? defaultDedupeKey({ kind, source, subject }),
     ...(payload !== undefined ? { payload } : {}),
   }

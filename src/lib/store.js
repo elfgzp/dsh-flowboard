@@ -3,8 +3,9 @@
  *
  * One JSON file under `$DSH_HOME/data/flowboard/state.json` holds everything
  * the plugin must not lose while work is running: the Flows, the runs that
- * are waiting to be picked up, the dedupe index, and the receipts submitted
- * by the executing agents.
+ * are waiting to be picked up, the dedupe index, the receipts submitted
+ * by the executing agents, and the Deliveries that ask a human for a
+ * decision.
  *
  * Two rules shape this module:
  *
@@ -86,6 +87,7 @@ export function emptyState() {
     pendingRuns: {},
     dedupe: {},
     receipts: {},
+    deliveries: {},
   }
 }
 
@@ -134,10 +136,10 @@ export function migrateState(raw, source = 'state file') {
   }
 
   const migrated = { ...raw, version: STATE_VERSION }
-  for (const key of ['flows', 'pendingRuns', 'dedupe', 'receipts']) {
+  for (const key of ['flows', 'pendingRuns', 'dedupe', 'receipts', 'deliveries']) {
     if (migrated[key] === undefined) migrated[key] = {}
   }
-  for (const key of ['flows', 'pendingRuns', 'dedupe', 'receipts']) {
+  for (const key of ['flows', 'pendingRuns', 'dedupe', 'receipts', 'deliveries']) {
     if (!isPlainObject(migrated[key])) {
       throw new StateFileError(`${source} has a malformed "${key}" section`)
     }

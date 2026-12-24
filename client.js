@@ -168,6 +168,10 @@ window.__ModuleLoader__.load({
         'flow.sessionPending': '会话待绑定',
         'flow.cause': '失败归因',
         'flow.noCause': '未记录归因',
+        'flow.delivery': '人工待办',
+        'flow.noDelivery': '无待办记录',
+        'flow.deliveryOnce': '已问过一次',
+        'flow.deliveryMany': '已问 {count} 次',
         'flow.openFailed': '打开会话失败',
         'flow.openUnavailable': '本机没有可用的会话导航能力',
         'flow.opened': '已打开会话',
@@ -258,6 +262,10 @@ window.__ModuleLoader__.load({
         'flow.sessionPending': 'Session pending binding',
         'flow.cause': 'Failure cause',
         'flow.noCause': 'No cause recorded',
+        'flow.delivery': 'Delivery',
+        'flow.noDelivery': 'No delivery recorded',
+        'flow.deliveryOnce': 'Asked once',
+        'flow.deliveryMany': 'Asked {count} times',
         'flow.openFailed': 'The session could not be opened',
         'flow.openUnavailable': 'This machine has no session navigation face',
         'flow.opened': 'The session was opened',
@@ -577,6 +585,32 @@ window.__ModuleLoader__.load({
       if (Array.isArray(payload)) return payload
       if (payload !== null && typeof payload === 'object' && Array.isArray(payload.items)) return payload.items
       return []
+    }
+
+    /**
+     * Render the Delivery summary of one waiting flow.
+     *
+     * A Delivery says how often the same question has been asked. One
+     * question is the normal case; more than one is a reminder, and the
+     * panel says so.
+     *
+     * @param {unknown} delivery - the Delivery record
+     * @param {Function} t - the translate function
+     * @returns {object} the summary element
+     */
+    function deliverySummary(delivery, t) {
+      if (delivery === null || delivery === undefined || typeof delivery !== 'object') {
+        return h('span', { style: { color: 'var(--dsw-alias-label-secondary)' } }, t('flow.noDelivery'))
+      }
+      const count = typeof delivery.count === 'number' ? delivery.count : 1
+      const reason = readString(delivery.reason)
+      const parts = [count === 1 ? t('flow.deliveryOnce') : t('flow.deliveryMany', { count })]
+      if (reason !== undefined && reason !== '') parts.push(reason)
+      return h(
+        'span',
+        { style: { color: 'var(--dsw-alias-state-warn-primary)' } },
+        parts.join(' · '),
+      )
     }
 
     /* ------------------------------------------------------------------ *
@@ -1079,6 +1113,13 @@ window.__ModuleLoader__.load({
                         : h('span', { style: { color: 'var(--dsw-alias-state-warn-primary)' } }, cause),
                   })
                 : null,
+              flow.status === 'waiting_human'
+                ? h(Field, {
+                    key: 'delivery',
+                    label: t('flow.delivery'),
+                    value: deliverySummary(props.deliveries[id], t),
+                  })
+                : null,
             ),
             Object.keys(steps).length === 0
               ? null
@@ -1227,6 +1268,7 @@ window.__ModuleLoader__.load({
       const [flows, setFlows] = React.useState({ status: 'loading', data: [], error: '' })
       const [events, setEvents] = React.useState({ status: 'loading', data: [], error: '' })
       const [causes, setCauses] = React.useState({})
+      const [deliveries, setDeliveries] = React.useState({})
       const [workflowNames, setWorkflowNames] = React.useState([])
       const [eventFilter, setEventFilter] = React.useState('')
       const [autoScroll, setAutoScroll] = React.useState(true)
@@ -1310,6 +1352,7 @@ window.__ModuleLoader__.load({
           const waiting = list.filter((flow) => text(flow.status, '') === 'waiting_human' && text(flow.id, '') !== '')
           if (waiting.length === 0) {
             setCauses({})
+            setDeliveries({})
             return
           }
           try {
@@ -1325,6 +1368,20 @@ window.__ModuleLoader__.load({
           } catch {
             // The flow list is the primary answer; a missing cause is not
             // worth failing the tab over.
+          }
+          // The Delivery summary tells the human how often the same
+          // question has been asked. It is a supplement, not the answer.
+          try {
+            const list2 = asList(await apiGet('/deliveries'))
+            const collected2 = {}
+            for (const delivery of list2) {
+              const flowId = text(delivery.flowId, '')
+              if (flowId === '') continue
+              collected2[flowId] = delivery
+            }
+            if (aliveRef.current) setDeliveries(collected2)
+          } catch {
+            // A missing Delivery summary is not worth failing the tab over.
           }
         } catch (error) {
           failed(setFlows, error)
@@ -1469,6 +1526,7 @@ window.__ModuleLoader__.load({
         content = h(FlowsTab, {
           state: flows,
           causes,
+          deliveries,
           notice: flowNotice,
           onOpen: openSession,
           onFilterEvents: filterEvents,

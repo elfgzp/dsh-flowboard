@@ -314,7 +314,7 @@ test('the route layer registers the api prefix and the ingress', () => {
   assert.equal(ingest.auth, 'anonymous')
 })
 
-test('the endpoint table names the seven panel endpoints', () => {
+test('the endpoint table names the eight panel endpoints', () => {
   assert.deepEqual(
     API_ENDPOINTS.map((entry) => `${entry.method} ${entry.path}`),
     [
@@ -324,6 +324,7 @@ test('the endpoint table names the seven panel endpoints', () => {
       'GET /flows',
       'POST /flows/:id/retry',
       'GET /events',
+      'GET /deliveries',
       'POST /trigger',
     ],
   )

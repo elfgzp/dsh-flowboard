@@ -1,3 +1,24 @@
 - insert:
     - id: flowboard
       name: 'dsh-flowboard'
+      config:
+        # The user's own flow overrides. Empty means the default location under
+        # the Harness home: config/flowboard/user-flows.
+        userFlowsDir: ''
+        # How long one step may run before the flow waits for a human. The
+        # unit-free form is milliseconds; a literal such as "30m" is accepted
+        # too.
+        defaultStepTimeout: 1800000
+        # How many flows may run at the same time.
+        maxConcurrentFlows: 4
+        # The cap on one audit segment, in bytes. The trail keeps three
+        # segments, so the whole trail stays under three times this.
+        maxAuditBytes: 5242880
+        # The token of the loopback ingress. Leave it empty and the plugin
+        # mints a fresh token at every start; the token never reaches a log,
+        # a file, or the repository.
+        ingestToken: ''
+        # Whether a turn that ended without a receipt is noticed. Turning it
+        # off falls back to the timeout sweep, which asks a human later but
+        # never misses a flow.
+        detectMissingReceipt: true

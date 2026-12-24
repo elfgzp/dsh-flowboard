@@ -112,6 +112,7 @@ export const API_ENDPOINTS = Object.freeze([
   { method: 'GET', path: '/flows', id: 'listFlows' },
   { method: 'POST', path: '/flows/:id/retry', id: 'retryFlow' },
   { method: 'GET', path: '/events', id: 'listEvents' },
+  { method: 'GET', path: '/deliveries', id: 'listDeliveries' },
   { method: 'POST', path: '/trigger', id: 'trigger' },
 ])
 
@@ -730,6 +731,43 @@ export function createRoutes(deps = {}) {
   }
 
   /**
+   * Answer the Delivery list.
+   *
+   * A Delivery is the plugin's only channel to a person: it says which
+   * flow is waiting, why, and how often the question has been asked.
+   *
+   * @param {object} response - the outbound response
+   * @returns {void}
+   */
+  function listDeliveries(response) {
+    const listed =
+      typeof executor.getDeliveries === 'function' ? executor.getDeliveries() : []
+    const deliveries = Array.isArray(listed) ? listed : []
+    respondOk(
+      response,
+      deliveries.map((delivery) => ({
+        id: readString(delivery?.id) ?? null,
+        flowId: readString(delivery?.flowId) ?? null,
+        subject: isPlainObject(delivery?.subject)
+          ? {
+              kind: readString(delivery.subject.kind) ?? null,
+              id: readString(delivery.subject.id) ?? null,
+            }
+          : null,
+        step: readString(delivery?.step) ?? null,
+        round: typeof delivery?.round === 'number' ? delivery.round : null,
+        errorCause: readString(delivery?.errorCause) ?? null,
+        reason: readString(delivery?.reason) ?? null,
+        count: typeof delivery?.count === 'number' ? delivery.count : 1,
+        createdAt: typeof delivery?.createdAt === 'number' ? delivery.createdAt : null,
+        updatedAt: typeof delivery?.updatedAt === 'number' ? delivery.updatedAt : null,
+        readAt: typeof delivery?.readAt === 'number' ? delivery.readAt : null,
+        closedAt: typeof delivery?.closedAt === 'number' ? delivery.closedAt : null,
+      })),
+    )
+  }
+
+  /**
    * Answer the manual trigger.
    *
    * The panel's trigger button is the only caller of the `manual` source. The
@@ -747,6 +785,7 @@ export function createRoutes(deps = {}) {
     const prompt = readString(body.prompt)
     const workspacePath = readString(body.workspacePath)
     const workflow = readString(body.workflow)
+    const model = body.model
 
     /** @type {Record<string, unknown>} */
     const payload = {
@@ -756,6 +795,7 @@ export function createRoutes(deps = {}) {
       workspacePath: workspacePath ?? '',
     }
     if (workflow !== undefined) payload.workflow = workflow
+    if (model !== undefined) payload.model = model
 
     if (typeof sources?.ingest !== 'function') {
       respondError(response, 500, 'internal_error', 'the source registry cannot ingest manual events')
@@ -890,6 +930,17 @@ export function createRoutes(deps = {}) {
       }
       drainRequest(request)
       await listEvents(response, url)
+      return
+    }
+
+    if (head === 'deliveries' && segments.length === 1) {
+      if (method !== 'GET') {
+        drainRequest(request)
+        methodNotAllowed(response, 'GET')
+        return
+      }
+      drainRequest(request)
+      listDeliveries(response)
       return
     }
 

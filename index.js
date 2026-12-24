@@ -1,284 +1,478 @@
 /**
  * dsh-flowboard — Host half.
  *
- * Path A of the P0 spike: one external event becomes one **native** DSH
- * Session through the Host's own `ctx.webhookRuntime`, so the resulting
- * session shows up in the native session list (not a hidden blank one).
+ * One external event becomes one **native** DSH Session, and a closed workflow
+ * specification carries that session to a terminal state. This module is the
+ * assembly: it wires the layers under `src/lib/` into the host, and it owns
+ * no business logic of its own.
  *
- * Two things are registered here:
+ * | Layer | Module | Job |
+ * | --- | --- | --- |
+ * | paths | `src/lib/paths.js` | resolves the three locations the plugin owns under the Harness home |
+ * | store | `src/lib/store.js` | the durable ledger (`state.json`) |
+ * | audit | `src/lib/audit.js` | the append-only trail (`audit.jsonl`) |
+ * | flows | `src/lib/flows.js` | loads and validates the closed FlowSpec set |
+ * | sources | `src/lib/sources.js` | the detection-source registry and the loopback ingress fence |
+ * | engine | `src/lib/engine.js` | the pure state machine (`decideNext`) |
+ * | executor | `src/lib/executor.js` | turns a decision into a native Session through `ctx.webhookRuntime` |
+ * | receipt | `src/lib/receipt.js` | the `flowboard_report` tool and the receipt contract |
+ * | bindings | `src/lib/bindings.js` | binds a run token to the session that runs the step |
+ * | routes | `src/lib/routes.js` | the panel API and the loopback ingress |
  *
- *  1. A webhook rule on `ctx.webhookRuntime` for the provider kind
- *     `dsh-flowboard`. Its `run()` returns a `WebhookSessionRequest`, and the
- *     Host runtime creates the Session, mounts the agent preset, applies the
- *     permission preset, sets the title, and admits the prompt. Nothing here
- *     creates a session by hand: the runtime owns that transaction.
+ * Three rules shape the assembly:
  *
- *  2. A loopback-only ingress route that turns an incoming HTTP request into
- *     one `ctx.webhookRuntime.dispatch(...)` call. The route exists so the
- *     spike can be driven without a real provider; it is fenced to loopback
- *     callers and to the authenticated owner principal.
- *
- * The interesting question this spike answers is whether `dispatch` may be
- * called by a plugin for a kind that no provider adapter verified. Reading the
- * Host implementation: `dispatch` only validates the *shape* of a delivery
- * (non-empty `kind`/`source`/`deliveryId`, a non-negative safe-integer
- * `receivedAt`, lossless JSON) and then matches rules by
- * `rule.kind === delivery.kind`. It does not consult a provider registry, so a
- * plugin **can** dispatch its own kind. The rule below proves that end to end.
+ *  1. **Fail early, fail soft.** A missing `webhookRuntime` means the plugin
+ *     cannot open a session at all, so it refuses to activate — loudly, and
+ *     before anything is written. Everything after that point is best-effort:
+ *     one broken flow definition, one failing source, one rejected receipt
+ *     must never take the plugin down.
+ *  2. **No token ever reaches a log, a file, or the repository.** The ingress
+ *     token comes from the configuration or from the environment; when
+ *     neither supplies one, a token is minted at runtime and never written
+ *     anywhere.
+ *  3. **The host owns the session.** The plugin never creates a session, a
+ *     workspace, or a session store by hand; it asks `ctx.webhookRuntime` to
+ *     dispatch a delivery and lets the host runtime assemble the Session.
  *
  * @module dsh-flowboard
  */
 
-import { isAbsolute } from 'node:path'
+import { randomBytes } from 'node:crypto'
+
+import { openAudit } from './src/lib/audit.js'
+import { bindFromSessionEvent } from './src/lib/bindings.js'
+import { createExecutor, EXECUTOR_KIND } from './src/lib/executor.js'
+import { loadFlows } from './src/lib/flows.js'
+import { flowboardPaths } from './src/lib/paths.js'
+import { createReportTool } from './src/lib/receipt.js'
+import { createRoutes } from './src/lib/routes.js'
+import { createDefaultSourceRegistry } from './src/lib/sources.js'
+import { openStore } from './src/lib/store.js'
 
 /** Cordis function-plugin name. */
-export const name = 'flowboard'
+export const name = 'dsh-flowboard'
 
 /**
  * Host services this plugin needs before it can act.
  *
- * `webhookRuntime` supplies the rule registry and the Session-creating
- * action. `webServer` supplies the loopback ingress route. `connection`
- * supplies the trust facts used to fence that route.
+ * `webhookRuntime` is the Session factory — without it the plugin has
+ * nothing to open, so the whole plugin stays inactive rather than
+ * half-working. `webServer` carries the panel API and the loopback ingress.
+ * `connection` supplies the admission facts the panel fences on, and
+ * `connection.authentication` is the credential verifier that
+ * `connection.admit()` reads: the host refuses to answer `admit()` for a
+ * caller that did not inject it, so the panel's fence needs it explicitly.
+ * `tools` carries the receipt tool.
  */
-export const inject = ['webhookRuntime', 'webServer', 'connection']
+export const inject = [
+  'webhookRuntime',
+  'webServer',
+  'connection',
+  'connection.authentication',
+  'tools',
+]
 
-/** Provider kind this plugin owns. No adapter package verifies it. */
-export const FLOWBOARD_KIND = 'dsh-flowboard'
+/** Default number of flows that may run at the same time. */
+export const DEFAULT_MAX_CONCURRENT_FLOWS = 4
 
-/** Rule id registered on the webhook runtime. */
-export const FLOWBOARD_RULE_ID = 'flowboard-spike'
+/** Default step timeout, in milliseconds (30 minutes). */
+export const DEFAULT_STEP_TIMEOUT_MS = 30 * 60 * 1000
 
-/** Delivery source id used by the loopback ingress route. */
-export const FLOWBOARD_SOURCE = 'spike'
+/** Default cap on one audit segment, in bytes (5 MiB). */
+export const DEFAULT_MAX_AUDIT_BYTES = 5 * 1024 * 1024
 
-/** Absolute path of the loopback ingress route. */
-export const FLOWBOARD_TRIGGER_PATH = '/flowboard/spike/trigger'
+/** How often the timeout sweep runs, in milliseconds. */
+export const TIMEOUT_SWEEP_INTERVAL_MS = 30 * 1000
 
-/** Largest accepted request body, in bytes. */
-const MAX_BODY_BYTES = 64 * 1024
+/** Id of the webhook rule this plugin registers on the host webhook runtime. */
+export const FLOWBOARD_RULE_ID = 'flowboard'
 
 /**
- * Whether a socket address is a loopback address.
+ * Whether a value is a plain JSON object.
  *
- * A request that arrives over a loopback socket came from this machine. The
- * comparison is textual because `remoteAddress` is already a normalized
- * literal, and the only accepted spellings are the ones Node emits for
- * loopback: `127.0.0.0/8`, `::1`, and the IPv4-mapped form `::ffff:127.0.0.1`.
- *
- * @param {string | undefined} address - socket remote address
- * @returns {boolean} true when the address is loopback
+ * @param {unknown} value - candidate
+ * @returns {boolean} true when the value is a non-null, non-array object
  */
-function isLoopbackAddress(address) {
-  if (typeof address !== 'string' || address === '') return false
-  const bare = address.startsWith('::ffff:') ? address.slice('::ffff:'.length) : address
-  if (bare === '::1') return true
-  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(bare)
+function isPlainObject(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 /**
- * Read a bounded request body.
+ * Read a trimmed string field.
  *
- * @param {import('node:http').IncomingMessage} request - inbound request
- * @returns {Promise<{ status: 'body' | 'too-large' | 'invalid', text?: string }>} the read result
+ * @param {unknown} value - candidate
+ * @returns {string | undefined} the trimmed string, or undefined
  */
-function readBoundedBody(request) {
-  return new Promise((resolve) => {
-    const chunks = []
-    let size = 0
-    let settled = false
-    const finish = (result) => {
-      if (settled) return
-      settled = true
-      resolve(result)
-    }
-    request.on('data', (chunk) => {
-      size += chunk.length
-      if (size > MAX_BODY_BYTES) {
-        finish({ status: 'too-large' })
-        request.destroy()
-        return
-      }
-      chunks.push(chunk)
-    })
-    request.once('end', () => {
-      finish({ status: 'body', text: Buffer.concat(chunks).toString('utf8') })
-    })
-    request.once('error', () => finish({ status: 'invalid' }))
-  })
+function readString(value) {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed === '' ? undefined : trimmed
 }
 
 /**
- * Answer one request with a plain-text body.
+ * Read a positive integer field.
  *
- * @param {import('node:http').ServerResponse} response - outbound response
- * @param {number} status - HTTP status code
- * @param {string} message - response body
- * @returns {void}
+ * @param {unknown} value - candidate
+ * @returns {number | undefined} the number, or undefined
  */
-function respond(response, status, message) {
-  if (response.destroyed) return
-  response.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
-  response.end(message)
+function readPositiveInteger(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+  if (!Number.isInteger(value) || value <= 0) return undefined
+  return value
 }
 
 /**
- * Build the `WebhookSessionRequest` for one flowboard event.
+ * Parse a duration literal into milliseconds.
  *
- * The request is what makes the resulting Session a *native* one: it carries a
- * workspace path, an explicit title, the prompt, and both presets, so the
- * Host runtime assembles a fully configured Agent instead of a blank shell.
+ * The literals are the ones the FlowSpec uses: `30m`, `90s`, `2h`, `500ms`.
+ * An unusable literal yields undefined, so the caller keeps its default.
  *
- * @param {Record<string, unknown>} event - the normalized event payload
- * @param {string} workspacePath - absolute workspace directory
- * @param {string} title - explicit session title
- * @param {string} agentPreset - agent preset id
- * @param {string} permissionPreset - permission preset id
- * @returns {import('@deepseek-ai/dsh-webhook/types').WebhookSessionRequest | null} the request, or null to do nothing
+ * @param {unknown} value - candidate
+ * @returns {number | undefined} the duration in milliseconds, or undefined
  */
-function buildSessionRequest(event, workspacePath, title, agentPreset, permissionPreset) {
-  const prompt = typeof event.prompt === 'string' ? event.prompt.trim() : ''
-  if (prompt === '') return null
+function parseDurationMs(value) {
+  const literal = readString(value)
+  if (literal === undefined) return undefined
+  const matched = /^(\d+)(ms|s|m|h)$/.exec(literal)
+  if (matched === null) return undefined
+  const amount = Number(matched[1])
+  if (!Number.isFinite(amount) || amount <= 0) return undefined
+  const unit = matched[2]
+  if (unit === 'ms') return amount
+  if (unit === 's') return amount * 1000
+  if (unit === 'm') return amount * 60 * 1000
+  return amount * 60 * 60 * 1000
+}
+
+/**
+ * Resolve the plugin configuration.
+ *
+ * The configuration comes from the profile's patch layer, and every field
+ * falls back to a default. A field the configuration supplies in a shape the
+ * plugin cannot use is ignored rather than fatal: a malformed option must
+ * not stop the plugin from serving the panel.
+ *
+ * @param {unknown} config - the raw configuration
+ * @param {unknown} env - the environment the configuration may read
+ * @returns {{
+ *   userFlowsDir: string | undefined,
+ *   defaultStepTimeout: number,
+ *   maxConcurrentFlows: number,
+ *   maxAuditBytes: number,
+ *   ingestToken: string | undefined,
+ *   detectMissingReceipt: boolean,
+ * }} the resolved configuration
+ */
+export function resolveConfig(config, env = process.env) {
+  const source = isPlainObject(config) ? config : {}
+
+  const userFlowsDir = readString(source.userFlowsDir)
+  const defaultStepTimeout =
+    readPositiveInteger(source.defaultStepTimeout) ??
+    parseDurationMs(source.defaultStepTimeout) ??
+    DEFAULT_STEP_TIMEOUT_MS
+  const maxConcurrentFlows =
+    readPositiveInteger(source.maxConcurrentFlows) ?? DEFAULT_MAX_CONCURRENT_FLOWS
+  const maxAuditBytes = readPositiveInteger(source.maxAuditBytes) ?? DEFAULT_MAX_AUDIT_BYTES
+
+  // The ingress token is a credential: it is read from the configuration or
+  // from the environment, and it is never written to a file or a log. When
+  // neither supplies one, the caller mints a runtime token instead.
+  const ingestToken = readString(source.ingestToken) ?? readString(env?.FLOWBOARD_INGEST_TOKEN)
+
+  // The missing-receipt detection is the plugin's single point of
+  // degradation: turning it off falls back to the timeout sweep, which
+  // asks a human later but never misses a flow.
+  const detectMissingReceipt =
+    typeof source.detectMissingReceipt === 'boolean' ? source.detectMissingReceipt : true
+
   return {
-    workspacePath,
-    title,
-    prompt,
-    agentPreset,
-    permissionPreset,
+    userFlowsDir,
+    defaultStepTimeout,
+    maxConcurrentFlows,
+    maxAuditBytes,
+    ingestToken,
+    detectMissingReceipt,
   }
 }
 
 /**
- * Register the flowboard rule and the loopback trigger route.
+ * Mint a runtime ingress token.
  *
- * @param {import('@deepseek-ai/cordis').Context} ctx - plugin context
+ * The token lives only in memory: it is handed to the source registry and
+ * never written anywhere. An operator who wants a stable token configures
+ * one; an operator who does not gets one that changes on every restart,
+ * which is the safe default for a credential that gates a loopback route.
+ *
+ * @returns {string} a fresh token
+ */
+function mintIngestToken() {
+  return randomBytes(24).toString('hex')
+}
+
+/**
+ * Build the logger facade used for this plugin's warnings.
+ *
+ * @param {unknown} ctx - the plugin context
+ * @returns {{ warn: (message: string) => void, info?: (message: string) => void }} the logger
+ */
+function makeLogger(ctx) {
+  const warn = (message) => {
+    const logger = ctx?.logger
+    try {
+      if (typeof logger === 'function') {
+        const named = logger('flowboard')
+        if (typeof named?.warn === 'function') {
+          named.warn(message)
+          return
+        }
+      }
+      if (typeof logger?.warn === 'function') {
+        logger.warn(message)
+        return
+      }
+    } catch {
+      // A logger that throws must not become the reason the plugin failed.
+    }
+    console.error(`[flowboard] ${message}`)
+  }
+  return { warn }
+}
+
+/**
+ * Install the plugin.
+ *
+ * The order below is the order the layers depend on: paths, then the store
+ * and the audit trail, then the flow definitions, then the sources, then the
+ * executor, then the tool, then the routes, then the timeout sweep.
+ *
+ * @param {import('@deepseek-ai/cordis').Context} ctx - the plugin context
+ * @param {unknown} [config] - the plugin configuration
  * @returns {void}
  */
-export function apply(ctx) {
-  // ① The webhook rule. `ctx.effect` owns the disposer, so unloading the
-  // plugin withdraws the rule and drains its in-flight callbacks.
+export function apply(ctx, config) {
+  // ① The one hard dependency. A plugin that cannot open a session must not
+  // activate at all: a half-working plugin is harder to diagnose than an
+  // absent one.
+  if (ctx?.webhookRuntime === undefined || ctx?.webhookRuntime === null) {
+    throw new Error('dsh-flowboard requires the webhookRuntime service')
+  }
+
+  const resolved = resolveConfig(config, process.env)
+  const logger = makeLogger(ctx)
+
+  // ② The locations the plugin owns. Everything the plugin writes lives
+  // under the Harness home; nothing else is touched.
+  const paths = flowboardPaths(ctx)
+
+  // ③ The durable ledger and the audit trail.
+  const store = openStore(paths)
+  const audit = openAudit(paths.auditFile, { ctx })
+
+  // ④ The flow definitions. A definition that fails to load disables only
+  // itself: the other workflows keep working.
+  let flows = { flows: new Map(), errors: [] }
+  try {
+    flows = loadFlows({
+      systemDir: paths.systemFlowsDir,
+      userDir: resolved.userFlowsDir ?? paths.userFlowsDir,
+    })
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    logger.warn(`the flow definitions could not be loaded: ${detail}`)
+  }
+  for (const failure of flows.errors ?? []) {
+    const name = readString(failure?.flow) ?? 'unknown'
+    const detail = readString(failure?.message) ?? 'the definition is not usable'
+    logger.warn(`the workflow "${name}" is disabled: ${detail}`)
+  }
+
+  // ⑤ The detection sources. The ingress token is a credential, so it never
+  // reaches a log or a file.
+  const ingestToken = resolved.ingestToken ?? mintIngestToken()
+  const sources = createDefaultSourceRegistry({ loopbackToken: ingestToken })
+
+  // ⑥ The executor: the only place that opens a native session.
+  const executor = createExecutor({
+    ctx,
+    store,
+    audit,
+    flows: flows.flows,
+    sources,
+    webhookRuntime: ctx.webhookRuntime,
+    logger,
+  })
+
+  // ⑦ The webhook rule. The executor dispatches a delivery of kind
+  // `dsh-flowboard`; this rule is the one that turns that delivery into a
+  // native Session request. The host runtime owns the Session: it resolves
+  // the Workspace, mounts the Agent preset, applies the permission preset,
+  // sets the title, and admits the prompt.
   ctx.effect(
     () =>
       ctx.webhookRuntime.register({
         id: FLOWBOARD_RULE_ID,
-        kind: FLOWBOARD_KIND,
+        kind: EXECUTOR_KIND,
 
         /**
          * Turn one delivery into one Session request.
          *
-         * @param {import('@deepseek-ai/dsh-webhook/types').VerifiedWebhookDelivery} delivery - the verified delivery
+         * @param {object} delivery - the verified delivery
          * @param {AbortSignal} signal - aborts when the rule is disposed
-         * @returns {import('@deepseek-ai/dsh-webhook/types').WebhookSessionRequest | null} the session request
+         * @returns {object | null} the session request, or null to do nothing
          */
         run(delivery, signal) {
           signal.throwIfAborted()
-          const event = delivery.event
-          if (event === null || typeof event !== 'object' || Array.isArray(event)) return null
-          const record = event
+          const event = delivery?.event
+          if (!isPlainObject(event)) return null
 
-          // The workspace must be an existing absolute directory: the Host
-          // runtime resolves or creates the canonical Workspace for it.
-          const rawWorkspace = typeof record.workspacePath === 'string' ? record.workspacePath.trim() : ''
-          if (rawWorkspace === '' || !isAbsolute(rawWorkspace)) return null
+          const workspacePath = readString(event.workspacePath)
+          const prompt = readString(event.prompt)
+          const title = readString(event.title)
+          if (workspacePath === undefined || prompt === undefined || title === undefined) return null
 
-          const title = typeof record.title === 'string' && record.title.trim() !== ''
-            ? record.title.trim()
-            : `Flowboard ${delivery.deliveryId}`
-          const agentPreset = typeof record.agentPreset === 'string' && record.agentPreset.trim() !== ''
-            ? record.agentPreset.trim()
-            : 'standard'
-          const permissionPreset = typeof record.permissionPreset === 'string' && record.permissionPreset.trim() !== ''
-            ? record.permissionPreset.trim()
-            : 'read-only'
-
-          return buildSessionRequest(record, rawWorkspace, title, agentPreset, permissionPreset)
+          const request = {
+            workspacePath,
+            title,
+            prompt,
+            agentPreset: readString(event.agentPreset) ?? 'standard',
+            permissionPreset: readString(event.permissionPreset) ?? 'read-only',
+          }
+          // The model selection is optional and closed: without one the
+          // session uses the host's current default.
+          const model = event.model
+          if (isPlainObject(model)) {
+            const provider = readString(model.provider)
+            const modelId = readString(model.model)
+            if (provider !== undefined && modelId !== undefined) {
+              const selection = { provider, model: modelId }
+              const effort = readString(model.reasoningEffort)
+              if (effort !== undefined) selection.reasoningEffort = effort
+              if (typeof model.maxTokens === 'number' && Number.isInteger(model.maxTokens) && model.maxTokens > 0) {
+                selection.maxTokens = model.maxTokens
+              }
+              request.model = selection
+            }
+          }
+          return request
         },
       }),
     'flowboard: webhook rule',
   )
 
-  // ② The loopback-only trigger route. It dispatches one delivery; the rule
-  // above decides what that delivery means.
+  // ⑧ The receipt tool. The tool is bound to the live ledger, so a receipt
+  // filed by the model lands in the ledger before the executor reads it.
   ctx.effect(
     () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: FLOWBOARD_TRIGGER_PATH,
-        auth: 'anonymous',
+      ctx.tools.register(
+        createReportTool({
+          getPendingRuns: () => store.state?.pendingRuns ?? {},
+          getReceipts: () => store.state?.receipts ?? {},
+          onReceipt: (payload) => {
+            void executor.onReceipt(payload)
+          },
+        }),
+      ),
+    'flowboard: receipt tool',
+  )
 
-        /**
-         * Handle one trigger request.
-         *
-         * @param {import('node:http').IncomingMessage} request - inbound request
-         * @param {import('node:http').ServerResponse} response - outbound response
-         * @param {import('@deepseek-ai/dsh-typert-protocol').PeerScope} [peer] - admitted peer, absent when anonymous
-         * @returns {Promise<void>} resolves once the response is written
-         */
-        async handler(request, response, peer) {
-          // Trust fence 1: the socket must be loopback. A request that
-          // reached this server from another machine is refused.
-          if (!isLoopbackAddress(request.socket.remoteAddress)) {
-            respond(response, 403, 'forbidden')
-            return
-          }
-          // Trust fence 2: an admitted peer must be the owner principal. An
-          // anonymous caller that already passed fence 1 is still refused
-          // unless it owns the session.
-          if (peer !== undefined && peer.principal.kind !== 'owner') {
-            respond(response, 403, 'forbidden')
-            return
-          }
+  // ⑨ The panel API and the loopback ingress. The route layer registers
+  // itself on the web server when there is one.
+  const routes = createRoutes({
+    ctx,
+    webServer: ctx.webServer,
+    connection: ctx.connection,
+    store,
+    audit,
+    flows,
+    sources,
+    executor,
+    ingestToken,
+    logger,
+  })
+  ctx.effect(() => () => routes.dispose(), 'flowboard: routes')
 
-          if (request.method !== 'POST') {
-            response.setHeader('allow', 'POST')
-            respond(response, 405, 'method not allowed')
-            return
-          }
+  // ⑩ The session binding. Two facts bind a run token to its session:
+  //
+  //  - the **title**: the step's title is `[flow] <subject> · <step> ·
+  //    <runToken>`, and the token belongs to exactly one run, so a session
+  //    whose title carries it *is* that run's session. This is the primary
+  //    binding: it needs neither the prompt to be admitted nor the model
+  //    to answer.
+  //  - the **prompt**: the first user message carries the same marker, so
+  //    the token is owned by its session before the model calls the tool.
+  //    This is the auxiliary binding, and it is best-effort.
+  //
+  //  The missing-receipt detection rides on the same listener: a turn that
+  //  ended without a receipt is a `report_missing`, and the flow waits for
+  //  a human instead of moving on.
+  ctx.on(
+    'session/event',
+    (session, event) => {
+      try {
+        const sessionId = readString(session?.id)
+        const type = readString(event?.type)
 
-          const body = await readBoundedBody(request)
-          if (body.status === 'too-large') {
-            respond(response, 413, 'payload too large')
-            return
-          }
-          if (body.status !== 'body') {
-            respond(response, 400, 'invalid request body')
-            return
-          }
-
-          let parsed
-          try {
-            parsed = JSON.parse(body.text ?? '')
-          } catch {
-            respond(response, 400, 'request body is not valid JSON')
-            return
-          }
-          if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-            respond(response, 400, 'request body must be a JSON object')
-            return
-          }
-
-          const event = parsed.event !== null && typeof parsed.event === 'object' && !Array.isArray(parsed.event)
-            ? parsed.event
-            : parsed
-          const deliveryId = typeof parsed.deliveryId === 'string' && parsed.deliveryId.trim() !== ''
-            ? parsed.deliveryId.trim()
-            : `spike-${Date.now()}`
-
-          // The dispatch call under test. `dispatch` accepts a delivery whose
-          // kind matches a registered rule; no provider adapter is involved.
-          ctx.webhookRuntime.dispatch({
-            kind: FLOWBOARD_KIND,
-            source: FLOWBOARD_SOURCE,
-            deliveryId,
-            event,
-            receivedAt: Date.now(),
+        if (type === 'session/title') {
+          const title = readString(event?.data?.title)
+          if (title === undefined || sessionId === undefined) return
+          void executor.bindFromTitle(title, sessionId).catch((error) => {
+            const detail = error instanceof Error ? error.message : String(error)
+            logger.warn(`the title binding failed: ${detail}`)
           })
+          return
+        }
 
-          // The response is deliberately weaker than the outcome: 202 means
-          // the delivery was accepted and the rule was scheduled.
-          respond(response, 202, 'accepted')
-        },
-      }),
-    'flowboard: loopback trigger route',
+        if (type === 'turn/end') {
+          if (!resolved.detectMissingReceipt || sessionId === undefined) return
+          void executor.detectMissingReceipt(sessionId, event?.data?.reason).catch((error) => {
+            const detail = error instanceof Error ? error.message : String(error)
+            logger.warn(`the missing-receipt detection failed: ${detail}`)
+          })
+          return
+        }
+
+        const runs = store.state?.pendingRuns
+        if (!isPlainObject(runs) || Object.keys(runs).length === 0) return
+        bindFromSessionEvent(event, runs, sessionId)
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error)
+        logger.warn(`the session binding failed: ${detail}`)
+      }
+    },
+    { global: true },
+  )
+
+  // ⑪ The timeout sweep. A step that overruns its timeout waits for a human;
+  // it is never re-run automatically.
+  const sweep = () => {
+    void (async () => {
+      try {
+        await executor.checkTimeouts()
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error)
+        logger.warn(`the timeout sweep failed: ${detail}`)
+      }
+    })()
+  }
+  ctx.effect(() => {
+    const timer = setInterval(sweep, TIMEOUT_SWEEP_INTERVAL_MS)
+    return () => clearInterval(timer)
+  }, 'flowboard: timeout sweep')
+
+  // ⑫ The ledger is flushed when the plugin unloads, so a shutdown never
+  // loses a receipt that was already filed.
+  ctx.effect(
+    () =>
+      async () => {
+        try {
+          await executor.flushReceipts()
+          await store.flush()
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error)
+          logger.warn(`the ledger could not be flushed: ${detail}`)
+        }
+      },
+    'flowboard: flush',
   )
 }

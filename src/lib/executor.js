@@ -126,6 +126,14 @@ export const DEFAULT_PERMISSION_PRESET = 'read-only'
 export const DEFAULT_TIMEOUT = '30m'
 
 /**
+ * The run token inside a step's session title.
+ *
+ * The title is `[flow] <subject> · <step> · <runToken>`, and the token is
+ * the last segment. The token charset is the one `newRunToken()` mints.
+ */
+export const RUN_TOKEN_IN_TITLE = /·\s*([a-z0-9-]{8,64})$/i
+
+/**
  * The workflow used when an event names none.
  *
  * An event that names no workflow runs the built-in `review-loop`; when
@@ -160,6 +168,31 @@ function readString(value) {
   if (typeof value !== 'string') return undefined
   const trimmed = value.trim()
   return trimmed === '' ? undefined : trimmed
+}
+
+/**
+ * Read a model selection.
+ *
+ * The selection is closed: a provider route, a model id, and an optional
+ * reasoning effort and output cap. A value that does not carry both a
+ * provider and a model id is unusable, and an unusable selection is
+ * dropped rather than half-applied.
+ *
+ * @param {unknown} value - the candidate
+ * @returns {{ provider: string, model: string, reasoningEffort?: string, maxTokens?: number } | undefined} the selection, or undefined
+ */
+function readModel(value) {
+  if (!isPlainObject(value)) return undefined
+  const provider = readString(value.provider)
+  const model = readString(value.model)
+  if (provider === undefined || model === undefined) return undefined
+  const selection = { provider, model }
+  const effort = readString(value.reasoningEffort)
+  if (effort !== undefined) selection.reasoningEffort = effort
+  if (typeof value.maxTokens === 'number' && Number.isInteger(value.maxTokens) && value.maxTokens > 0) {
+    selection.maxTokens = value.maxTokens
+  }
+  return selection
 }
 
 /**
@@ -476,6 +509,66 @@ export function createExecutor(deps = {}) {
    * ---------------------------------------------------------------------- */
 
   /**
+   * Record a Delivery: a request for a human to look at a flow.
+   *
+   * A Delivery is the plugin's only outbound channel to a person. It is
+   * written every time a flow moves to `waiting_human`, and two waits for
+   * the same subject with the same cause are one Delivery with a larger
+   * count: the second wait is a reminder, not a second question.
+   *
+   * @param {object} options - what the Delivery says
+   * @param {string} options.flowId - the flow id
+   * @param {object | undefined} options.record - the flow record
+   * @param {string | null} [options.step] - the step that waited
+   * @param {number | null} [options.round] - the round
+   * @param {string | null} [options.errorCause] - why the flow waited
+   * @param {string | null} [options.detail] - the human-readable reason
+   * @param {number} options.ts - the timestamp
+   * @returns {Promise<void>} resolves once the ledger holds the Delivery
+   */
+  async function writeDelivery(options) {
+    const { flowId, record, step = null, round = null, errorCause = null, detail = null, ts } = options
+    const subjectId = readString(record?.subject?.id) ?? ''
+    const subjectKind = readString(record?.subject?.kind) ?? ''
+    await store.update((state) => {
+      if (!isPlainObject(state.deliveries)) state.deliveries = {}
+      const deliveries = state.deliveries
+      // The merge key is the subject and the cause: the same question asked
+      // twice is one Delivery.
+      const key = `${subjectKind}:${subjectId}:${errorCause ?? 'unknown'}`
+      const existing = isPlainObject(deliveries[key]) ? deliveries[key] : undefined
+      if (existing !== undefined) {
+        existing.count = (Number.isInteger(existing.count) ? existing.count : 1) + 1
+        existing.flowId = flowId
+        existing.step = step
+        existing.round = round
+        existing.reason = detail
+        existing.updatedAt = ts
+        // A repeat wait makes the Delivery unread again: the human has not
+        // answered it yet.
+        existing.readAt = null
+        existing.closedAt = null
+        deliveries[key] = existing
+        return
+      }
+      deliveries[key] = {
+        id: key,
+        flowId,
+        subject: { kind: subjectKind, id: subjectId },
+        step,
+        round,
+        errorCause,
+        reason: detail,
+        count: 1,
+        createdAt: ts,
+        updatedAt: ts,
+        readAt: null,
+        closedAt: null,
+      }
+    })
+  }
+
+  /**
    * Move a flow to `waiting_human` and record why.
    *
    * The flow stops here: no step is dispatched, nothing is retried. A
@@ -506,6 +599,7 @@ export function createExecutor(deps = {}) {
       record.waitingSince = ts
     })
     const record = flowRecord(flowId)
+    await writeDelivery({ flowId, record, step, round, errorCause, detail, ts })
     await auditRecord(
       { event: 'flow.waiting_human' },
       {
@@ -691,6 +785,13 @@ export function createExecutor(deps = {}) {
       DEFAULT_PERMISSION_PRESET
     const timeoutMs = timeoutToMs(definition?.timeout) ?? timeoutToMs(DEFAULT_TIMEOUT)
 
+    // The model selection is closed and optional. A step definition that
+    // names a model wins over the event's, so an operator can pin one step
+    // to a route without touching the event that opened the flow.
+    const stepModel = readModel(definition?.model)
+    const eventModel = readModel(flow.model)
+    const model = stepModel ?? eventModel
+
     await store.update((state) => {
       if (!isPlainObject(state.pendingRuns)) state.pendingRuns = {}
       state.pendingRuns[token] = {
@@ -727,6 +828,7 @@ export function createExecutor(deps = {}) {
         prompt,
         agentPreset,
         permissionPreset,
+        ...(model === undefined ? {} : { model }),
       },
       receivedAt: ts,
     }
@@ -846,6 +948,7 @@ export function createExecutor(deps = {}) {
       workspacePath: readString(event.workspacePath) ?? null,
       agentPreset: readString(event.agentPreset) ?? null,
       permissionPreset: readString(event.permissionPreset) ?? null,
+      model: readModel(event.model) ?? null,
       errorCause: null,
       failureKind: null,
       createdAt: ts,
@@ -1256,6 +1359,114 @@ export function createExecutor(deps = {}) {
   }
 
   /* ---------------------------------------------------------------------- *
+   * Session binding and the missing-receipt detection
+   * ---------------------------------------------------------------------- */
+
+  /**
+   * Bind a run token to the session that carries it in its title.
+   *
+   * The step's title is `[flow] <subject> · <step> · <runToken>`, and the
+   * token is unique per run. The title is therefore a fact about exactly
+   * one run, and a session whose title carries a token *is* the session
+   * that runs that step. This binding does not depend on the prompt being
+   * admitted, on the model answering, or on the early listener having run.
+   *
+   * @param {unknown} title - the session title
+   * @param {unknown} sessionId - the session that carries the title
+   * @returns {Promise<{ token: string, sessionId: string } | null>} the binding, or null when the title carries no token
+   */
+  async function bindFromTitle(title, sessionId) {
+    const text = readString(title)
+    const owner = readString(sessionId)
+    if (text === undefined || owner === undefined) return null
+    const matched = RUN_TOKEN_IN_TITLE.exec(text)
+    if (matched === null) return null
+    const token = matched[1]
+    const pending = isPlainObject(store.state?.pendingRuns) ? store.state.pendingRuns[token] : undefined
+    if (!isPlainObject(pending)) return null
+    // A run already claimed by another session is left alone: the receipt
+    // tool's own fence decides that case.
+    if (typeof pending.sessionId === 'string' && pending.sessionId !== owner) return null
+    if (pending.sessionId === owner) return { token, sessionId: owner }
+    await store.update((state) => {
+      const run = isPlainObject(state.pendingRuns) ? state.pendingRuns[token] : undefined
+      if (!isPlainObject(run)) return
+      if (typeof run.sessionId === 'string' && run.sessionId !== owner) return
+      run.sessionId = owner
+    })
+    return { token, sessionId: owner }
+  }
+
+  /**
+   * Notice that a step's turn ended without a receipt.
+   *
+   * A step that ran and said nothing conclusive is a `report_missing`: the
+   * flow waits for a human instead of moving on. The detection is
+   * deliberately narrow: only a turn that ended `completed`, `error`, or
+   * `max-tokens` is a conclusion of "no receipt". A `blocked` turn is not
+   * — the timeout sweep is the backstop for a step that never finished.
+   *
+   * @param {unknown} sessionId - the session whose turn ended
+   * @param {unknown} reason - the turn's end reason
+   * @returns {Promise<{ ok: boolean, reason?: string, flowId?: string }>} the outcome
+   */
+  async function detectMissingReceipt(sessionId, reason) {
+    const owner = readString(sessionId)
+    if (owner === undefined) return { ok: false, reason: 'missing_session_id' }
+    const kind = isPlainObject(reason) ? readString(reason.kind) : undefined
+    if (kind !== 'completed' && kind !== 'error' && kind !== 'max-tokens') {
+      return { ok: false, reason: 'not_a_conclusion' }
+    }
+    const pending = isPlainObject(store.state?.pendingRuns) ? store.state.pendingRuns : {}
+    for (const [token, entry] of Object.entries(pending)) {
+      if (!isPlainObject(entry)) continue
+      if (readString(entry.sessionId) !== owner) continue
+      if (entry.receipt !== undefined) continue
+      if (entry.failed === true) continue
+      const flowId = readString(entry.flowId)
+      if (flowId === undefined) continue
+      const flow = flowRecord(flowId)
+      if (flow === undefined || flow.status !== 'running') continue
+      const step = readString(entry.step) ?? null
+      const round = typeof entry.round === 'number' ? entry.round : (flow.round ?? null)
+      await store.update((state) => {
+        const run = isPlainObject(state.pendingRuns) ? state.pendingRuns[token] : undefined
+        if (isPlainObject(run)) run.receipt = { errorCause: 'report_missing' }
+        const record = isPlainObject(state.flows) ? state.flows[flowId] : undefined
+        if (isPlainObject(record)) {
+          record.status = 'waiting_human'
+          record.errorCause = 'report_missing'
+          record.updatedAt = now()
+          record.waitingSince = now()
+        }
+      })
+      await auditRecord(
+        { event: 'flow.waiting_human' },
+        {
+          flowId,
+          subject: flow.subject ?? null,
+          step,
+          round,
+          sessionId: owner,
+          errorCause: 'report_missing',
+          detail: 'the step ended without a receipt',
+        },
+      )
+      await writeDelivery({
+        flowId,
+        record: flowRecord(flowId) ?? flow,
+        step,
+        round,
+        errorCause: 'report_missing',
+        detail: 'the step ended without a receipt',
+        ts: now(),
+      })
+      return { ok: true, flowId }
+    }
+    return { ok: false, reason: 'no_pending_run' }
+  }
+
+  /* ---------------------------------------------------------------------- *
    * Read-only views
    * ---------------------------------------------------------------------- */
 
@@ -1279,12 +1490,28 @@ export function createExecutor(deps = {}) {
     return Object.values(flows).filter(isPlainObject)
   }
 
+  /**
+   * The Deliveries the ledger holds.
+   *
+   * @returns {object[]} the Deliveries, newest first
+   */
+  function getDeliveries() {
+    const deliveries = store.state?.deliveries
+    if (!isPlainObject(deliveries)) return []
+    return Object.values(deliveries)
+      .filter(isPlainObject)
+      .sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
+  }
+
   return {
     handleEvent,
     onReceipt,
     flushReceipts,
     checkTimeouts,
     abandonFlow,
+    bindFromTitle,
+    detectMissingReceipt,
+    getDeliveries,
     getFlows,
     getFlowRecords,
   }
