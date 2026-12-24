@@ -1,0 +1,55 @@
+{
+  "name": "dsh-flowboard",
+  "version": "0.0.1",
+  "description": "事件驱动的工作流调度面板 for DeepSeek Harness：一次事件 = 一个 DSH 原生会话",
+  "type": "module",
+  "license": "MIT",
+  "author": "elfgzp",
+  "homepage": "https://github.com/elfgzp/dsh-flowboard#readme",
+  "bugs": {
+    "url": "https://github.com/elfgzp/dsh-flowboard/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/elfgzp/dsh-flowboard.git"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "workflow",
+    "flowboard"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.3.0-rc.2"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots"
+      ]
+    }
+  }
+}

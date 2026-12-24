@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "流程看板",
+    "description": "DeepSeek Harness 的事件驱动工作流调度：一次事件对应一个 DSH 原生会话，触发入口与会话都会出现在原生会话列表中。"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Flowboard",
+    "description": "Event-driven workflow scheduling for DeepSeek Harness: one event becomes one native DSH session, with the trigger and the resulting session visible in the session list."
+  }
+}
