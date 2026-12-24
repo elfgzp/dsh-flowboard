@@ -1162,7 +1162,10 @@ window.__ModuleLoader__.load({
       const answer = payload !== null && typeof payload === 'object' ? payload : {}
       const status = typeof answer.status === 'number' ? answer.status : null
       const latency = typeof answer.latencyMs === 'number' ? answer.latencyMs : null
-      const error = readString(answer.error)
+      const error =
+        answer.error && typeof answer.error === 'object' && typeof answer.error.message === 'string'
+          ? answer.error.message
+          : readString(answer.errorMessage) || readString(answer.error)
       const preview = answer.preview
       const ok = answer.ok !== false && error === ''
 
