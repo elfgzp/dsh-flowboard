@@ -312,6 +312,7 @@ function createFixture(options = {}) {
     logger,
     connection,
     webServer,
+    store: options.store,
     call,
   }
 }
@@ -1099,6 +1100,24 @@ function writeConfig(dir, content) {
   fs.writeFileSync(path.join(dir, 'sources.json'), content)
 }
 
+/**
+ * A complete, valid `http-poll` definition.
+ *
+ * The adapter requires a `subjectKind` and a `workspacePath`; a definition
+ * without them is refused by the adapter's normalizer.
+ *
+ * @type {object}
+ */
+const VALID_POLL = {
+  id: 'src-1',
+  kind: 'http-poll',
+  label: 'Build',
+  enabled: true,
+  url: 'http://example.com/',
+  subjectKind: 'ticket',
+  workspacePath: '/tmp/flowboard-workspace',
+}
+
 test('GET /sources reads the configuration when there is one', async (t) => {
   const { api, call, dir } = createConfigFixture(t)
 
@@ -1130,6 +1149,8 @@ test('GET /sources shows a source the user added to the file', async (t) => {
           enabled: true,
           url: 'http://example.com/hooks',
           intervalMs: 30000,
+          subjectKind: 'ticket',
+          workspacePath: '/tmp/flowboard-workspace',
         },
       ],
     }),
@@ -1190,6 +1211,8 @@ test('POST /sources creates a source and writes it to the file', async (t) => {
         label: 'Build server',
         url: 'http://example.com/hooks',
         intervalMs: 30000,
+        subjectKind: 'ticket',
+        workspacePath: '/tmp/flowboard-workspace',
       },
     }),
   )
@@ -1279,7 +1302,7 @@ test('POST /sources/:id/update changes a user source', async (t) => {
     dir,
     JSON.stringify({
       version: 1,
-      sources: [{ id: 'src-1', kind: 'http-poll', label: 'Build', enabled: true, url: 'http://example.com/' }],
+      sources: [VALID_POLL],
     }),
   )
 
@@ -1333,7 +1356,7 @@ test('POST /sources/:id/update refuses to change the kind of a source', async (t
     dir,
     JSON.stringify({
       version: 1,
-      sources: [{ id: 'src-1', kind: 'http-poll', label: 'Build', enabled: true, url: 'http://example.com/' }],
+      sources: [VALID_POLL],
     }),
   )
 
@@ -1380,7 +1403,7 @@ test('POST /sources/:id/remove removes a user source', async (t) => {
     dir,
     JSON.stringify({
       version: 1,
-      sources: [{ id: 'src-1', kind: 'http-poll', label: 'Build', enabled: true, url: 'http://example.com/' }],
+      sources: [VALID_POLL],
     }),
   )
 
@@ -1419,7 +1442,7 @@ test('POST /sources/:id/test answers 501 when the probe is not in place', async 
     dir,
     JSON.stringify({
       version: 1,
-      sources: [{ id: 'src-1', kind: 'http-poll', label: 'Build', enabled: true, url: 'http://example.com/' }],
+      sources: [VALID_POLL],
     }),
   )
 
@@ -1442,7 +1465,7 @@ test('POST /sources/:id/test calls the injected probe and never opens a flow', a
     dir,
     JSON.stringify({
       version: 1,
-      sources: [{ id: 'src-1', kind: 'http-poll', label: 'Build', enabled: true, url: 'http://example.com/' }],
+      sources: [VALID_POLL],
     }),
   )
 
@@ -1461,7 +1484,7 @@ test('POST /sources/:id/test redacts what the probe returned', async (t) => {
   const { api, call, dir } = createConfigFixture(t, {
     probeHttpPoll: async () => ({
       status: 200,
-      preview: 'ok',
+      preview: [{ ok: true }],
       headers: { authorization: 'Bearer super-secret-value' },
     }),
   })
@@ -1469,7 +1492,7 @@ test('POST /sources/:id/test redacts what the probe returned', async (t) => {
     dir,
     JSON.stringify({
       version: 1,
-      sources: [{ id: 'src-1', kind: 'http-poll', label: 'Build', enabled: true, url: 'http://example.com/' }],
+      sources: [VALID_POLL],
     }),
   )
 
@@ -1478,7 +1501,8 @@ test('POST /sources/:id/test redacts what the probe returned', async (t) => {
   assert.equal(response.body.includes('super-secret-value'), false)
   // The answer shape is closed: the probe's own fields do not pass through.
   assert.equal(response.json().data.headers, undefined)
-  assert.equal(response.json().data.preview, 'ok')
+  // The preview entries are text, cut short to 500 characters.
+  assert.deepEqual(response.json().data.preview, ['{\n  "ok": true\n}'])
 })
 
 test('POST /sources/:id/test reports a failing probe without throwing', async (t) => {
@@ -1491,7 +1515,7 @@ test('POST /sources/:id/test reports a failing probe without throwing', async (t
     dir,
     JSON.stringify({
       version: 1,
-      sources: [{ id: 'src-1', kind: 'http-poll', label: 'Build', enabled: true, url: 'http://example.com/' }],
+      sources: [VALID_POLL],
     }),
   )
 
@@ -1499,7 +1523,7 @@ test('POST /sources/:id/test reports a failing probe without throwing', async (t
 
   assert.equal(response.status, 200)
   assert.equal(response.json().data.ok, false)
-  assert.match(response.json().data.error, /refused the connection/)
+  assert.match(response.json().data.error.message, /refused the connection/)
 })
 
 test('POST /sources/:id/test answers 404 for an unknown source', async (t) => {
@@ -1509,6 +1533,305 @@ test('POST /sources/:id/test answers 404 for an unknown source', async (t) => {
 
   assert.equal(response.status, 404)
   assert.equal(response.json().error.code, 'not_found')
+})
+
+/* -------------------------------------------------------------------------- *
+ * The source view carries the redacted definition (R4)
+ * -------------------------------------------------------------------------- */
+
+test('GET /sources carries the definition the panel pre-fills its form with', async (t) => {
+  const { api, call, dir } = createConfigFixture(t)
+  writeConfig(
+    dir,
+    JSON.stringify({
+      version: 1,
+      sources: [
+        {
+          ...VALID_POLL,
+          url: 'https://example.com/hooks',
+          intervalMs: 30000,
+          tokenEnv: 'BUILD_TOKEN',
+          tokenHeader: { name: 'x-api-token', env: 'BUILD_TOKEN' },
+        },
+      ],
+    }),
+  )
+
+  const response = await call(api, fakeRequest('GET', `${API_PREFIX}/sources`))
+
+  const source = response.json().data.find((entry) => entry.id === 'src-1')
+  assert.ok(source !== undefined)
+  assert.equal(source.definition.url, 'https://example.com/hooks')
+  assert.equal(source.definition.subjectKind, 'ticket')
+  assert.equal(source.definition.workspacePath, '/tmp/flowboard-workspace')
+  assert.equal(source.definition.intervalMs, 30000)
+  // The credential is a *name*, never a value.
+  assert.equal(source.definition.tokenEnv, 'BUILD_TOKEN')
+  assert.equal(source.definition.tokenHeader.env, 'BUILD_TOKEN')
+})
+
+test('GET /sources names the environment variable of the credential', async (t) => {
+  const { api, call, dir } = createConfigFixture(t)
+  writeConfig(
+    dir,
+    JSON.stringify({
+      version: 1,
+      sources: [{ ...VALID_POLL, tokenEnv: 'BUILD_TOKEN' }],
+    }),
+  )
+
+  const response = await call(api, fakeRequest('GET', `${API_PREFIX}/sources`))
+
+  const source = response.json().data.find((entry) => entry.id === 'src-1')
+  assert.equal(source.tokenEnvName, 'BUILD_TOKEN')
+  assert.equal(source.tokenEnvConfigured, true)
+})
+
+test('GET /sources says that no environment variable is configured', async (t) => {
+  const { api, call, dir } = createConfigFixture(t)
+  writeConfig(dir, JSON.stringify({ version: 1, sources: [VALID_POLL] }))
+
+  const response = await call(api, fakeRequest('GET', `${API_PREFIX}/sources`))
+
+  const source = response.json().data.find((entry) => entry.id === 'src-1')
+  assert.equal(source.tokenEnvName, undefined)
+  assert.equal(source.tokenEnvConfigured, false)
+})
+
+test('GET /sources strips the credentials out of the url', async (t) => {
+  const { api, call, dir } = createConfigFixture(t)
+  writeConfig(
+    dir,
+    JSON.stringify({
+      version: 1,
+      sources: [{ ...VALID_POLL, url: 'https://user:password@example.com/hooks' }],
+    }),
+  )
+
+  const response = await call(api, fakeRequest('GET', `${API_PREFIX}/sources`))
+
+  const source = response.json().data.find((entry) => entry.id === 'src-1')
+  assert.equal(response.body.includes('password'), false)
+  assert.equal(source.definition.url.includes('user'), false)
+  assert.ok(source.definition.url.includes('example.com'))
+})
+
+test('GET /sources redacts a credential inside the headers', async (t) => {
+  const { api, call, dir } = createConfigFixture(t)
+  writeConfig(
+    dir,
+    JSON.stringify({
+      version: 1,
+      sources: [{ ...VALID_POLL, headers: { 'x-tenant': 'acme', authorization: 'Bearer super-secret-value' } }],
+    }),
+  )
+
+  const response = await call(api, fakeRequest('GET', `${API_PREFIX}/sources`))
+
+  const source = response.json().data.find((entry) => entry.id === 'src-1')
+  assert.equal(response.body.includes('super-secret-value'), false)
+  assert.equal(source.definition.headers.authorization, '[redacted]')
+  assert.equal(source.definition.headers['x-tenant'], 'acme')
+})
+
+test('GET /sources keeps the watch path and adds its relative form', async (t) => {
+  const { api, call, dir } = createConfigFixture(t)
+  writeConfig(
+    dir,
+    JSON.stringify({
+      version: 1,
+      sources: [
+        {
+          id: 'src-2',
+          kind: 'fs-watch',
+          label: 'Watch',
+          enabled: true,
+          watch: '/tmp/flowboard-watch',
+          workspacePath: '/tmp/flowboard-workspace',
+        },
+      ],
+    }),
+  )
+
+  const response = await call(api, fakeRequest('GET', `${API_PREFIX}/sources`))
+
+  const source = response.json().data.find((entry) => entry.id === 'src-2')
+  assert.equal(source.definition.watch, '/tmp/flowboard-watch')
+  assert.equal(typeof source.definition.watchRelative, 'string')
+  assert.equal(source.definition.watchRelative.startsWith('/'), false)
+})
+
+test('the built-in sources carry only their label and their flag', async (t) => {
+  const { api, call } = createConfigFixture(t)
+
+  const response = await call(api, fakeRequest('GET', `${API_PREFIX}/sources`))
+
+  const manual = response.json().data.find((entry) => entry.id === MANUAL_SOURCE_ID)
+  assert.deepEqual(Object.keys(manual.definition).sort(), ['enabled', 'label'])
+})
+
+test('GET /sources scrubs the value of the referenced environment variable', async (t) => {
+  const secret = 'super-secret-value-8f2c'
+  process.env.FLOWBOARD_TEST_TOKEN = secret
+  t.after(() => {
+    delete process.env.FLOWBOARD_TEST_TOKEN
+  })
+
+  const { api, call, dir } = createConfigFixture(t)
+  writeConfig(
+    dir,
+    JSON.stringify({
+      version: 1,
+      sources: [
+        {
+          ...VALID_POLL,
+          tokenEnv: 'FLOWBOARD_TEST_TOKEN',
+          // The value is quoted somewhere the key-based redactor does not
+          // recognize: the value-level fence has to catch it.
+          label: `Build ${secret}`,
+        },
+      ],
+    }),
+  )
+
+  const response = await call(api, fakeRequest('GET', `${API_PREFIX}/sources`))
+
+  assert.equal(response.body.includes(secret), false)
+})
+
+/* -------------------------------------------------------------------------- *
+ * The probe answer is one envelope (R5)
+ * -------------------------------------------------------------------------- */
+
+test('the probe answer always carries the latency the route measured', async (t) => {
+  const { api, call, dir } = createConfigFixture(t, {
+    probeHttpPoll: async () => ({ ok: true, status: 200, bytes: 12, matched: 2, total: 5 }),
+  })
+  writeConfig(dir, JSON.stringify({ version: 1, sources: [VALID_POLL] }))
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/test`))
+
+  const data = response.json().data
+  assert.equal(typeof data.latencyMs, 'number')
+  assert.ok(Number.isInteger(data.latencyMs))
+  assert.equal(data.status, 200)
+  assert.equal(data.bytes, 12)
+  assert.equal(data.matched, 2)
+  assert.equal(data.total, 5)
+})
+
+test('the probe answer drops a key of the wrong type instead of coercing it', async (t) => {
+  const { api, call, dir } = createConfigFixture(t, {
+    probeHttpPoll: async () => ({ ok: true, status: '200', bytes: 'many', matched: 1, total: 1 }),
+  })
+  writeConfig(dir, JSON.stringify({ version: 1, sources: [VALID_POLL] }))
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/test`))
+
+  const data = response.json().data
+  assert.equal(data.status, undefined)
+  assert.equal(data.bytes, undefined)
+  assert.equal(data.matched, 1)
+})
+
+test('the probe answer keeps at most two preview entries, each cut short', async (t) => {
+  const { api, call, dir } = createConfigFixture(t, {
+    probeHttpPoll: async () => ({
+      ok: true,
+      preview: [{ a: 1 }, { b: 2 }, { c: 3 }],
+    }),
+  })
+  writeConfig(dir, JSON.stringify({ version: 1, sources: [VALID_POLL] }))
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/test`))
+
+  const preview = response.json().data.preview
+  assert.equal(preview.length, 2)
+  for (const entry of preview) {
+    assert.equal(typeof entry, 'string')
+    assert.ok(entry.length <= 500)
+  }
+})
+
+test('the probe answer adapts the old string preview and error', async (t) => {
+  const { api, call, dir } = createConfigFixture(t, {
+    probeHttpPoll: async () => ({ ok: false, preview: 'a glimpse', error: 'the endpoint refused the connection' }),
+  })
+  writeConfig(dir, JSON.stringify({ version: 1, sources: [VALID_POLL] }))
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/test`))
+
+  const data = response.json().data
+  assert.deepEqual(data.preview, ['a glimpse'])
+  assert.equal(data.error.code, 'probe_failed')
+  assert.match(data.error.message, /refused the connection/)
+})
+
+test('the probe answer carries the fs-watch facts', async (t) => {
+  const { api, call, dir } = createConfigFixture(t, {
+    probeFsWatch: async () => ({
+      ok: true,
+      alive: true,
+      watch: '/tmp/flowboard-watch',
+      watchRelative: 'watch',
+      recentChanges: ['a.md', 'b.md'],
+    }),
+  })
+  writeConfig(
+    dir,
+    JSON.stringify({
+      version: 1,
+      sources: [
+        {
+          id: 'src-2',
+          kind: 'fs-watch',
+          label: 'Watch',
+          enabled: true,
+          watch: '/tmp/flowboard-watch',
+          workspacePath: '/tmp/flowboard-workspace',
+        },
+      ],
+    }),
+  )
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-2/test`))
+
+  const data = response.json().data
+  assert.equal(data.alive, true)
+  assert.equal(data.watch, '/tmp/flowboard-watch')
+  assert.equal(data.watchRelative, 'watch')
+  assert.deepEqual(data.recentChanges, ['a.md', 'b.md'])
+})
+
+test('the probe never echoes the request headers of the source', async (t) => {
+  const { api, call, dir } = createConfigFixture(t, {
+    probeHttpPoll: async (source) => ({ ok: true, headers: source.headers, preview: [source.headers] }),
+  })
+  writeConfig(
+    dir,
+    JSON.stringify({
+      version: 1,
+      sources: [{ ...VALID_POLL, headers: { authorization: 'Bearer super-secret-value' } }],
+    }),
+  )
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/test`))
+
+  assert.equal(response.body.includes('super-secret-value'), false)
+})
+
+test('the probe opens no flow and no session', async (t) => {
+  const { api, call, executor, store, dir } = createConfigFixture(t, {
+    probeHttpPoll: async () => ({ ok: true, status: 200 }),
+    store: { state: { pendingRuns: {}, flows: {} } },
+  })
+  writeConfig(dir, JSON.stringify({ version: 1, sources: [VALID_POLL] }))
+
+  const before = JSON.stringify(store.state.pendingRuns)
+  await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/test`))
+
+  assert.equal(executor.events.length, 0)
+  assert.equal(JSON.stringify(store.state.pendingRuns), before)
 })
 
 test('the source endpoints refuse without a configuration store', async () => {
@@ -1541,7 +1864,7 @@ test('no source endpoint ever answers with a literal secret', async (t) => {
     dir,
     JSON.stringify({
       version: 1,
-      sources: [{ id: 'src-1', kind: 'http-poll', label: 'Build', enabled: true, url: 'http://example.com/' }],
+      sources: [VALID_POLL],
     }),
   )
 

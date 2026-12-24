@@ -114,6 +114,52 @@ export const MAX_CHANGED_PATHS = 50
 /** Default subject kind of the source. */
 export const DEFAULT_SUBJECT_KIND = 'file'
 
+/**
+ * The closed field table of an `fs-watch` source definition.
+ *
+ * This table is the **single source of truth** for the fields an `fs-watch`
+ * definition may carry. The configuration layer (P2-1) reads it instead of
+ * keeping a parallel list, so the two layers can never drift apart.
+ *
+ * Note what is *not* in the table: an `fs-watch` source has no
+ * `intervalMs`, no `tokenEnv` and no `tokenHeader`. It watches a local
+ * directory — there is nothing to poll and nothing to authenticate.
+ *
+ * @type {readonly string[]}
+ */
+export const FS_WATCH_DEFINITION_FIELDS = Object.freeze([
+  'id',
+  'kind',
+  'label',
+  'enabled',
+  'watch',
+  'filter',
+  'debounceMs',
+  'maxWaitMs',
+  'maxPending',
+  'allowBroadWatch',
+  'subjectKind',
+  'titleTemplate',
+  'promptTemplate',
+  'workspacePath',
+  'agentPreset',
+  'permissionPreset',
+  'workflow',
+])
+
+/**
+ * The fields the `fs-watch` adapter *derives* rather than reads.
+ *
+ * `watchRelative` is computed by the adapter from `watch` and
+ * `workspacePath`; it is not a field a user supplies, so it is not part of
+ * the definition table. The list exists so the "the table covers everything
+ * the normalizer produces" check can tell a derived field from a field the
+ * table forgot.
+ *
+ * @type {readonly string[]}
+ */
+export const FS_WATCH_DERIVED_FIELDS = Object.freeze(['watchRelative'])
+
 /** Audit event name: the watcher failed and the source degraded. */
 export const AUDIT_EVENT_SOURCE_ERROR = 'source.error'
 

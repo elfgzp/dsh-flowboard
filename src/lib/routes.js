@@ -66,6 +66,9 @@
  * @module dsh-flowboard/src/lib/routes
  */
 
+import os from 'node:os'
+import pathModule from 'node:path'
+
 import {
   EventValidationError,
   LOOPBACK_SOURCE_ID,
@@ -74,6 +77,7 @@ import {
   checkLoopbackAndToken,
   tryNormalizeEvent,
 } from './sources.js'
+import { redactSecretKeys } from './http-poll.js'
 import {
   FS_WATCH_KIND,
   HTTP_POLL_KIND,
@@ -664,6 +668,95 @@ export function createRoutes(deps = {}) {
    * ---------------------------------------------------------------------- */
 
   /**
+   * The definition of one source, redacted for the panel.
+   *
+   * The panel pre-fills its edit form with this definition, so the operator
+   * sees what is configured — but never a credential and never the secret
+   * part of a URL:
+   *
+   * - a `url` loses its `user:password@` part;
+   * - `headers`, `body` and `condition.value` are walked key by key, and a
+   *   key that holds a credential is replaced by a placeholder;
+   * - `tokenEnv` and `tokenHeader.env` keep their **name** — the panel has
+   *   to be able to say which variable to set;
+   * - `workspacePath` and `watch` keep their absolute path, and `watch` also
+   *   gets a relative form, because a relative path is what the panel shows.
+   *
+   * @param {object} source - the source of the configuration
+   * @returns {object} the redacted definition
+   */
+  function toRedactedDefinition(source) {
+    const definition = {}
+    for (const [key, value] of Object.entries(isPlainObject(source) ? source : {})) {
+      if (key === 'error') continue
+      if (key === 'tokenEnv' || key === 'tokenHeader') {
+        definition[key] = value
+        continue
+      }
+      definition[key] = redactSecretKeys(value)
+    }
+
+    const url = readString(definition.url)
+    if (url !== undefined) definition.url = stripUrlCredentials(url)
+
+    const header = definition.tokenHeader
+    if (isPlainObject(header)) {
+      const safe = {}
+      if (readString(header.name) !== undefined) safe.name = readString(header.name)
+      if (readString(header.env) !== undefined) safe.env = readString(header.env)
+      definition.tokenHeader = safe
+    }
+
+    const watch = readString(definition.watch)
+    if (watch !== undefined) definition.watchRelative = watchRelativeOf(watch, readString(definition.workspacePath))
+
+    return definition
+  }
+
+  /**
+   * The relative form of a watched directory.
+   *
+   * The relative form is relative to the workspace when the workspace holds
+   * the directory, and to the home directory otherwise.
+   *
+   * @param {string} watch - the absolute watched directory
+   * @param {string | undefined} workspacePath - the workspace directory
+   * @returns {string} the relative path
+   */
+  function watchRelativeOf(watch, workspacePath) {
+    const bases = []
+    if (workspacePath !== undefined) bases.push(workspacePath)
+    bases.push(os.homedir())
+    for (const base of bases) {
+      const relative = pathModule.relative(pathModule.resolve(base), pathModule.resolve(watch))
+      if (relative === '') continue
+      if (relative.startsWith('..') || pathModule.isAbsolute(relative)) continue
+      return relative.split(pathModule.sep).join('/')
+    }
+    return pathModule.basename(pathModule.resolve(watch))
+  }
+
+  /**
+   * Remove the credentials from a URL.
+   *
+   * The `user:password@` part of a URL is a credential. The rest of the URL
+   * stays: the operator has to see the address they configured.
+   *
+   * @param {string} value - the URL
+   * @returns {string} the URL without its credentials
+   */
+  function stripUrlCredentials(value) {
+    try {
+      const url = new URL(value)
+      url.username = ''
+      url.password = ''
+      return url.toString()
+    } catch {
+      return value
+    }
+  }
+
+  /**
    * Render one source of the configuration as the panel's view.
    *
    * The view never carries a credential: the definitions only ever hold the
@@ -685,6 +778,19 @@ export function createRoutes(deps = {}) {
       eventCount: typeof stats?.eventCount === 'number' ? stats.eventCount : 0,
     }
     if (readString(source?.error) !== undefined) view.error = readString(source.error)
+
+    const tokenEnvName = readString(source?.tokenHeader?.env) ?? readString(source?.tokenEnv)
+    if (tokenEnvName !== undefined) view.tokenEnvName = tokenEnvName
+    view.tokenEnvConfigured = tokenEnvName !== undefined
+
+    // The built-in sources carry only their label and their flag; there is
+    // nothing else for the panel to pre-fill.
+    if (isBuiltinSourceId(view.id)) {
+      view.definition = { label: view.label, enabled: view.enabled }
+    } else {
+      view.definition = toRedactedDefinition(source)
+    }
+
     return view
   }
 
@@ -730,7 +836,14 @@ export function createRoutes(deps = {}) {
     }
 
     const list = Array.isArray(config?.sources) ? config.sources : []
-    const views = list.map((source) => toSourceView(source, sourceStatsOf(readString(source?.id) ?? '')))
+    const views = list.map((source) => {
+      const view = toSourceView(source, sourceStatsOf(readString(source?.id) ?? ''))
+      // The last fence: the values of the environment variables the source
+      // points at are scrubbed out of the whole view, so a definition that
+      // quotes a credential somewhere the redactor does not recognize still
+      // cannot leak it.
+      return scrubSecretValues(view, referencedSecretValues(source))
+    })
     respondOk(response, views)
   }
 
@@ -1073,26 +1186,122 @@ export function createRoutes(deps = {}) {
   /**
    * Build the answer of the source test.
    *
-   * The shape is **closed**: the probe may say whether the probe worked,
-   * what status it saw, and a short preview of what came back. Nothing else
-   * the probe returns is answered, so a probe that echoes a whole response
-   * body cannot smuggle a credential into the panel.
+   * The envelope is **closed and shared** by both kinds of source:
+   *
+   * ```json
+   * {
+   *   "id": "src-1",
+   *   "ok": true,
+   *   "latencyMs": 12,
+   *   "status": 200,
+   *   "bytes": 42,
+   *   "matched": 3,
+   *   "total": 5,
+   *   "preview": [ … ],
+   *   "alive": true,
+   *   "watch": "/abs/path",
+   *   "watchRelative": "rel/path",
+   *   "recentChanges": [ … ],
+   *   "error": { "code": "timeout", "message": "…" }
+   * }
+   * ```
+   *
+   * Every key except `id`, `ok` and `latencyMs` is optional and is dropped
+   * when the probe did not report it — or reported it in the wrong shape. A
+   * key of the wrong type is **dropped**, never coerced: a probe that
+   * answers `status: "200"` does not get a fake status.
+   *
+   * The old shapes are still understood: a probe that answers a `preview` as
+   * a string or an `error` as a string is adapted to the envelope.
    *
    * @param {string} id - the source id
    * @param {object} outcome - what the probe returned
-   @param {boolean} ok - whether the probe worked
+   * @param {boolean} ok - whether the probe worked
+   * @param {number} latencyMs - how long the probe took, measured by the route layer
    * @returns {object} the answer
    */
-  function toProbeView(id, outcome, ok) {
-    const view = { id, ok }
-    if (typeof outcome?.status === 'number') view.status = outcome.status
-    if (typeof outcome?.latencyMs === 'number') view.latencyMs = outcome.latencyMs
-    if (typeof outcome?.error === 'string') view.error = outcome.error
-    if (typeof outcome?.preview === 'string') {
-      // The preview is a glimpse, not a copy: it is cut short.
-      view.preview = outcome.preview.slice(0, 200)
+  function toProbeView(id, outcome, ok, latencyMs) {
+    const view = { id, ok, latencyMs }
+    const source = isPlainObject(outcome) ? outcome : {}
+
+    if (typeof source.status === 'number') view.status = source.status
+    if (typeof source.bytes === 'number') view.bytes = source.bytes
+    if (typeof source.matched === 'number') view.matched = source.matched
+    if (typeof source.total === 'number') view.total = source.total
+    if (typeof source.alive === 'boolean') view.alive = source.alive
+
+    const watch = readString(source.watch)
+    if (watch !== undefined) view.watch = watch
+    const watchRelative = readString(source.watchRelative)
+    if (watchRelative !== undefined) view.watchRelative = watchRelative
+
+    if (Array.isArray(source.recentChanges)) {
+      view.recentChanges = source.recentChanges
+        .filter((item) => typeof item === 'string')
+        .slice(0, 10)
     }
+
+    // The preview is a glimpse, not a copy: at most two entries, each cut
+    // short.
+    if (Array.isArray(source.preview)) {
+      view.preview = source.preview.slice(0, 2).map((item) => previewTextOf(item))
+    } else if (typeof source.preview === 'string') {
+      view.preview = [source.preview.slice(0, 500)]
+    }
+
+    const error = probeErrorOf(source.error)
+    if (error !== undefined) {
+      view.error = error
+      // The panel reads the error as a plain string (client.js reads
+      // `answer.error` with its string reader), so the reason is also
+      // answered as text. The object stays the contract; the string is the
+      // mirror that keeps the reason visible.
+      view.errorMessage = error.message
+    }
+
     return view
+  }
+
+  /**
+   * Turn one preview entry into text.
+   *
+   * The entry is redacted before it is shortened: a preview that echoes a
+   * response body may carry a credential under a key that does not look like
+   * one.
+   *
+   * @param {unknown} item - the entry
+   * @returns {string} the text, cut short
+   */
+  function previewTextOf(item) {
+    if (typeof item === 'string') return item.slice(0, 500)
+    try {
+      return JSON.stringify(redactSecretKeys(item), null, 2).slice(0, 500)
+    } catch {
+      return String(item).slice(0, 500)
+    }
+  }
+
+  /**
+   * Read the error of a probe answer.
+   *
+   * The envelope carries an object `{ code, message }`. A probe that answers
+   * a plain string is adapted: the code is `probe_failed`.
+   *
+   * @param {unknown} value - the error the probe reported
+   * @returns {{ code: string, message: string } | undefined} the error
+   */
+  function probeErrorOf(value) {
+    if (isPlainObject(value)) {
+      const message = readString(value.message)
+      if (message === undefined) return undefined
+      return { code: readString(value.code) ?? 'probe_failed', message }
+    }
+    if (typeof value === 'string') {
+      const message = value.trim()
+      if (message === '') return undefined
+      return { code: 'probe_failed', message }
+    }
+    return undefined
   }
 
   /**
@@ -1147,16 +1356,21 @@ export function createRoutes(deps = {}) {
     }
 
     let outcome
+    let latencyMs
     try {
+      // The route layer measures the latency: a probe that answers its own
+      // latency would be a number nobody can trust.
+      const started = Date.now()
       outcome = await probe({ ...source })
+      latencyMs = Math.max(0, Date.now() - started)
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)
-      const view = toProbeView(id, { error: detail }, false)
+      const view = toProbeView(id, { error: { code: 'probe_failed', message: detail } }, false, 0)
       respondOk(response, scrubSecretValues(view, referencedSecretValues(source)))
       return
     }
 
-    const view = toProbeView(id, isPlainObject(outcome) ? outcome : {}, true)
+    const view = toProbeView(id, isPlainObject(outcome) ? outcome : {}, outcome?.ok !== false, latencyMs)
     respondOk(response, scrubSecretValues(view, referencedSecretValues(source)))
   }
 

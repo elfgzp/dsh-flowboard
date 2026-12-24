@@ -72,6 +72,15 @@ import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 
 import { FLOWBOARD_DIR, resolveDshHome } from './paths.js'
+import { FS_WATCH_DEFINITION_FIELDS, FS_WATCH_DERIVED_FIELDS, FS_WATCH_SOURCE_KIND, normalizeFsWatchDefinition } from './fs-watch.js'
+import {
+  DEFAULT_INTERVAL_MS,
+  HTTP_POLL_DEFINITION_FIELDS,
+  HTTP_POLL_SOURCE_KIND,
+  MIN_INTERVAL_MS,
+  normalizeHttpPollDefinition,
+  redactSecretKeys,
+} from './http-poll.js'
 import {
   LOOPBACK_SOURCE_ID,
   LOOPBACK_SOURCE_KIND,
@@ -94,10 +103,10 @@ export const SOURCES_CONFIG_VERSION = 1
 export const SOURCES_CONFIG_FILE_NAME = 'sources.json'
 
 /** Kind of the user source that polls an HTTP endpoint. */
-export const HTTP_POLL_KIND = 'http-poll'
+export const HTTP_POLL_KIND = HTTP_POLL_SOURCE_KIND
 
 /** Kind of the user source that watches a directory. */
-export const FS_WATCH_KIND = 'fs-watch'
+export const FS_WATCH_KIND = FS_WATCH_SOURCE_KIND
 
 /** The kinds a user may configure. */
 export const USER_SOURCE_KINDS = Object.freeze([HTTP_POLL_KIND, FS_WATCH_KIND])
@@ -106,10 +115,16 @@ export const USER_SOURCE_KINDS = Object.freeze([HTTP_POLL_KIND, FS_WATCH_KIND])
 export const BUILTIN_SOURCE_IDS = Object.freeze([MANUAL_SOURCE_ID, LOOPBACK_SOURCE_ID])
 
 /** The smallest interval a polling source may ask for, in milliseconds. */
-export const MIN_INTERVAL_MS = 5000
+export { MIN_INTERVAL_MS }
 
-/** The interval a polling source gets when it does not name one. */
-export const DEFAULT_INTERVAL_MS = 60000
+/**
+ * The interval a polling source gets when it does not name one.
+ *
+ * Both values belong to the `http-poll` adapter — it is the adapter that
+ * enforces the floor and fills the default — so they are re-exported here
+ * for the callers that still ask this module for them.
+ */
+export { DEFAULT_INTERVAL_MS }
 
 /** The largest interval a polling source may ask for, in milliseconds. */
 export const MAX_INTERVAL_MS = 24 * 60 * 60 * 1000
@@ -129,28 +144,25 @@ const COMMON_FIELDS = Object.freeze(['id', 'kind', 'label', 'enabled'])
 /** The fields a built-in source may carry. */
 const BUILTIN_FIELDS = Object.freeze([...COMMON_FIELDS])
 
-/** The fields a user source may carry, per kind. */
-const HTTP_POLL_FIELDS = Object.freeze([
-  ...COMMON_FIELDS,
-  'url',
-  'intervalMs',
-  'tokenEnv',
-  'tokenHeader',
-])
-
-/** The fields a directory-watching source may carry. */
-const FS_WATCH_FIELDS = Object.freeze([
-  ...COMMON_FIELDS,
-  'watch',
-  'intervalMs',
-  'tokenEnv',
-  'tokenHeader',
-])
-
 /** The kind each built-in source has. */
 const BUILTIN_KIND_BY_ID = Object.freeze({
   [MANUAL_SOURCE_ID]: MANUAL_SOURCE_KIND,
   [LOOPBACK_SOURCE_ID]: LOOPBACK_SOURCE_KIND,
+})
+
+/**
+ * The fields an adapter *derives* rather than reads.
+ *
+ * A derived field is computed by the adapter from the fields the user
+ * supplied — `watchRelative` is computed from `watch` and `workspacePath`.
+ * It is not part of a definition, so it is not in the field table, and it
+ * must be dropped before a definition is written back: otherwise the
+ * adapter's own output would be refused by the next validation.
+ *
+ * @type {Record<string, readonly string[]>}
+ */
+const DERIVED_FIELDS_BY_KIND = Object.freeze({
+  [FS_WATCH_KIND]: FS_WATCH_DERIVED_FIELDS,
 })
 
 /** The default label of each built-in source. */
@@ -263,6 +275,25 @@ function stripError(value) {
 }
 
 /**
+ * Copy a definition without the fields its adapter derives.
+ *
+ * A derived field is computed by the adapter from the fields the user
+ * supplied — `watchRelative` is computed from `watch` and `workspacePath`.
+ * It is not part of a definition, so it is not in the field table: keeping
+ * it would make the adapter's own output un-loadable and un-savable.
+ *
+ * @param {object} value - the definition
+ * @returns {object} the definition without its derived fields
+ */
+function stripDerivedFields(value) {
+  const copy = stripError(value)
+  for (const derived of DERIVED_FIELDS_BY_KIND[readString(copy.kind) ?? ''] ?? []) {
+    delete copy[derived]
+  }
+  return copy
+}
+
+/**
  * Scan a definition for a literal credential.
  *
  * The scan runs before the field table is applied, so the message names the
@@ -294,13 +325,20 @@ function scanForLiteralSecrets(raw, prefix = [], depth = 0) {
 /**
  * The field table of one source kind.
  *
+ * The table of a user source is the one its **adapter** owns: the
+ * `http-poll` adapter exports {@link HTTP_POLL_DEFINITION_FIELDS} and the
+ * `fs-watch` adapter exports {@link FS_WATCH_DEFINITION_FIELDS}. This module
+ * keeps no parallel list, so the two layers cannot drift apart: a field the
+ * adapter knows is a field the configuration accepts, and a field the
+ * adapter does not know is refused before it reaches the adapter.
+ *
  * @param {string | undefined} kind - the source kind
  * @returns {string[] | null} the allowed fields, or null for an unknown kind
  */
 export function sourceFieldTable(kind) {
   if (kind === MANUAL_SOURCE_KIND || kind === LOOPBACK_SOURCE_KIND) return BUILTIN_FIELDS
-  if (kind === HTTP_POLL_KIND) return HTTP_POLL_FIELDS
-  if (kind === FS_WATCH_KIND) return FS_WATCH_FIELDS
+  if (kind === HTTP_POLL_KIND) return HTTP_POLL_DEFINITION_FIELDS
+  if (kind === FS_WATCH_KIND) return FS_WATCH_DEFINITION_FIELDS
   return null
 }
 
@@ -408,7 +446,7 @@ function validateTokenHeader(value, errors) {
     return
   }
   for (const key of Object.keys(value)) {
-    if (key !== 'name' && key !== 'env') errors.push(`unknown field "${key}" in tokenHeader`)
+    if (key !== 'name' && key !== 'env') errors.push(`unknown field "tokenHeader.${key}"`)
   }
   if (value.name !== undefined) {
     if (typeof value.name !== 'string' || !HEADER_NAME_PATTERN.test(value.name)) {
@@ -538,7 +576,10 @@ export function validateSourceDef(raw, options = {}) {
   const enabled = merged.enabled === undefined ? true : merged.enabled
   if (typeof enabled !== 'boolean') errors.push('enabled must be a boolean')
 
-  // ⑦ The kind-specific fields.
+  // ⑦ The kind-specific fields. The adapter owns them: the orchestration
+  //    layer does not second-guess a rule the adapter enforces. What the
+  //    adapter says is the truth, and the normalized definition it returns
+  //    is what gets stored.
   /** @type {Record<string, unknown>} */
   const source = {}
   if (id !== undefined) source.id = id
@@ -566,27 +607,10 @@ export function validateSourceDef(raw, options = {}) {
           errors.push('url must not carry credentials')
         }
       }
-      source.url = url
     }
     validateInterval(merged.intervalMs, errors)
     validateTokenEnv(merged.tokenEnv, errors)
     validateTokenHeader(merged.tokenHeader, errors)
-    if (typeof merged.intervalMs === 'number' && Number.isInteger(merged.intervalMs)) {
-      source.intervalMs = merged.intervalMs
-    } else if (merged.intervalMs === undefined) {
-      source.intervalMs = DEFAULT_INTERVAL_MS
-    }
-    if (readString(merged.tokenEnv) !== undefined) source.tokenEnv = readString(merged.tokenEnv)
-    if (isPlainObject(merged.tokenHeader)) {
-      const header = {}
-      if (readString(merged.tokenHeader.name) !== undefined) {
-        header.name = readString(merged.tokenHeader.name)
-      }
-      if (readString(merged.tokenHeader.env) !== undefined) {
-        header.env = readString(merged.tokenHeader.env)
-      }
-      source.tokenHeader = header
-    }
   }
 
   if (kind === FS_WATCH_KIND) {
@@ -597,33 +621,57 @@ export function validateSourceDef(raw, options = {}) {
       errors.push('watch must be an absolute path')
     } else if (!fs.existsSync(watch)) {
       errors.push('watch must point at an existing path')
+    }
+  }
+
+  // ⑧ The second layer: the adapter's own normalizer. The orchestration
+  //    layer checked the identity, the credential literals and the closed
+  //    field table; the adapter checks what its kind actually means.
+  //
+  //    An adapter that refuses the definition disables **that source** and
+  //    nothing else: the other sources in the file keep working.
+  if (errors.length === 0 && (kind === HTTP_POLL_KIND || kind === FS_WATCH_KIND)) {
+    const normalized = normalizeWithAdapter(kind, merged)
+    if (normalized.ok) {
+      Object.assign(source, normalized.source)
     } else {
-      source.watch = watch
-    }
-    validateInterval(merged.intervalMs, errors)
-    validateTokenEnv(merged.tokenEnv, errors)
-    validateTokenHeader(merged.tokenHeader, errors)
-    if (typeof merged.intervalMs === 'number' && Number.isInteger(merged.intervalMs)) {
-      source.intervalMs = merged.intervalMs
-    } else if (merged.intervalMs === undefined) {
-      source.intervalMs = DEFAULT_INTERVAL_MS
-    }
-    if (readString(merged.tokenEnv) !== undefined) source.tokenEnv = readString(merged.tokenEnv)
-    if (isPlainObject(merged.tokenHeader)) {
-      const header = {}
-      if (readString(merged.tokenHeader.name) !== undefined) {
-        header.name = readString(merged.tokenHeader.name)
-      }
-      if (readString(merged.tokenHeader.env) !== undefined) {
-        header.env = readString(merged.tokenHeader.env)
-      }
-      source.tokenHeader = header
+      errors.push(...normalized.errors)
     }
   }
 
   if (errors.length > 0) return { ok: false, errors }
 
   return { ok: true, source }
+}
+
+/**
+ * Run a definition through the normalizer of its adapter.
+ *
+ * The adapter is the second layer of the validation: the orchestration layer
+ * has already checked the identity, the credential literals and the closed
+ * field table, and the adapter now says whether the definition *means*
+ * something.
+ *
+ * The adapter's answer is the normalized definition — the one with the
+ * defaults filled in — and it becomes what is stored.
+ *
+ * @param {string} kind - the source kind
+ * @param {object} definition - the merged definition
+ * @returns {{ ok: true, source: object } | { ok: false, errors: string[] }} the outcome
+ */
+export function normalizeWithAdapter(kind, definition) {
+  try {
+    if (kind === HTTP_POLL_KIND) {
+      return { ok: true, source: normalizeHttpPollDefinition(definition) }
+    }
+    if (kind === FS_WATCH_KIND) {
+      return { ok: true, source: normalizeFsWatchDefinition(definition) }
+    }
+    return { ok: false, errors: [`no adapter for the source kind "${kind}"`] }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    return { ok: false, errors: [message] }
+  }
 }
 
 /* -------------------------------------------------------------------------- *
@@ -633,10 +681,12 @@ export function validateSourceDef(raw, options = {}) {
 /**
  * Replace a literal credential in a definition by a placeholder.
  *
- * The allowlist is the same one the validator uses: `tokenEnv` and
- * `tokenHeader` name an environment variable, they do not hold one, so the
- * names survive — the panel has to be able to tell the user which variable
- * to set.
+ * The redaction itself belongs to the `http-poll` adapter — it owns
+ * {@link redactSecretKeys}, the one definition of "this key holds a
+ * credential". This module only decides which fields are *allowed* to hold a
+ * reference instead of a literal: `tokenEnv` and `tokenHeader` name an
+ * environment variable, they do not hold one, so the names survive — the
+ * panel has to be able to tell the user which variable to set.
  *
  * @param {unknown} value - the value to redact
  * @param {number} [depth] - the current recursion depth
@@ -821,10 +871,16 @@ export function loadSourcesConfig(configDir) {
       continue
     }
 
+    // The fields the adapter *derives* are dropped here, once, at the
+    // boundary of the file: a definition is what the user supplies, and a
+    // derived field is the adapter's own output. Keeping it would make the
+    // adapter's own answer un-loadable.
+    const definition = stripDerivedFields(stripError(entry))
+
     const builtin = byId.get(id)
     if (builtin !== undefined && BUILTIN_KIND_BY_ID[id] !== undefined) {
       // A stored built-in entry may only carry what a built-in may carry.
-      const validated = validateSourceDef(entry, { mode: 'update', previous: builtin })
+      const validated = validateSourceDef(definition, { mode: 'update', previous: builtin })
       if (validated.ok) {
         builtin.enabled = validated.source.enabled
         builtin.label = validated.source.label
@@ -835,7 +891,7 @@ export function loadSourcesConfig(configDir) {
       continue
     }
 
-    const validated = validateSourceDef(entry, { mode: 'create' })
+    const validated = validateSourceDef(definition, { mode: 'create' })
     if (validated.ok) {
       byId.set(id, { ...validated.source, error: null })
       continue
@@ -844,7 +900,7 @@ export function loadSourcesConfig(configDir) {
     // throw the user's work away. The source is disabled, and the panel
     // says why.
     byId.set(id, {
-      ...stripError(entry),
+      ...definition,
       id,
       kind: readString(entry.kind) ?? 'unknown',
       label: readString(entry.label) ?? id,
@@ -916,8 +972,10 @@ export function sanitizeSourcesForStorage(config) {
       continue
     }
     // The `error` field is the bookkeeping this module adds; it is not part
-    // of a definition and must not reach the validator's field table.
-    const definition = stripError(entry)
+    // of a definition and must not reach the validator's field table. The
+    // fields the adapter *derives* are dropped for the same reason: they
+    // are computed from the definition, not part of it.
+    const definition = stripDerivedFields(entry)
     const previous =
       BUILTIN_KIND_BY_ID[id] === undefined ? undefined : builtinSourceDefs().find((d) => d.id === id)
     const validated = validateSourceDef(definition, {

@@ -21,7 +21,6 @@ import path from 'node:path'
 import test from 'node:test'
 
 import {
-  DEFAULT_INTERVAL_MS,
   FS_WATCH_KIND,
   HTTP_POLL_KIND,
   LOOPBACK_SOURCE_ID,
@@ -40,6 +39,8 @@ import {
   updateSourcesConfig,
   validateSourceDef,
 } from '../src/lib/sources-config.js'
+import { DEFAULT_INTERVAL_MS, HTTP_POLL_DEFINITION_FIELDS, normalizeHttpPollDefinition } from '../src/lib/http-poll.js'
+import { FS_WATCH_DEFINITION_FIELDS, normalizeFsWatchDefinition } from '../src/lib/fs-watch.js'
 
 /* -------------------------------------------------------------------------- *
  * Helpers
@@ -89,6 +90,88 @@ test('the built-in ids are recognized', () => {
 })
 
 /* -------------------------------------------------------------------------- *
+ * The field table is the adapter's — the anti-divergence check
+ * -------------------------------------------------------------------------- */
+
+test('the field table of every kind covers every key the adapter normalizes', () => {
+  // The point of this test: the configuration layer and the adapter must
+  // never drift apart. The table the configuration layer enforces is the
+  // adapter's own table, and the adapter's normalizer must not produce a
+  // key the table does not name — otherwise a source the adapter accepted
+  // would be refused by the configuration layer.
+  const httpPoll = normalizeHttpPollDefinition({
+    id: 'src-1',
+    kind: HTTP_POLL_KIND,
+    label: 'Build',
+    enabled: true,
+    url: 'https://example.test/api/items',
+    method: 'POST',
+    headers: { 'x-tenant': 'acme' },
+    body: JSON.stringify({ page: 1 }),
+    tokenEnv: 'POLL_TOKEN',
+    tokenHeader: { name: 'x-api-token', env: 'POLL_TOKEN' },
+    intervalMs: 30000,
+    timeoutMs: 15000,
+    maxBackoffMs: 600000,
+    path: '$.data.items',
+    condition: { path: '$.state', op: 'eq', value: 'open' },
+    subjectKind: 'ticket',
+    subjectIdPath: '$.id',
+    titlePath: '$.title',
+    dedupeKeyPath: '$.key',
+    promptTemplate: 'Issue {{id}}',
+    workspacePath: '/tmp/flowboard-workspace',
+    agentPreset: 'standard',
+    permissionPreset: 'read-only',
+    workflow: 'review-loop',
+    model: { provider: 'deepseek-official', model: 'deepseek-chat', reasoningEffort: 'high', maxTokens: 4096 },
+  })
+
+  const fsWatch = normalizeFsWatchDefinition({
+    id: 'src-2',
+    kind: FS_WATCH_KIND,
+    label: 'Watch',
+    enabled: true,
+    watch: os.tmpdir(),
+    filter: '*.md',
+    debounceMs: 3000,
+    maxWaitMs: 60000,
+    maxPending: 500,
+    allowBroadWatch: false,
+    subjectKind: 'file',
+    titleTemplate: '{{path}}',
+    promptTemplate: '{{paths}}',
+    workspacePath: '/tmp/flowboard-workspace',
+    agentPreset: 'standard',
+    permissionPreset: 'read-only',
+    workflow: 'review-loop',
+  })
+
+  const httpTable = sourceFieldTable(HTTP_POLL_KIND)
+  const fsTable = sourceFieldTable(FS_WATCH_KIND)
+
+  for (const key of Object.keys(httpPoll)) {
+    assert.ok(httpTable.includes(key), `the http-poll field table is missing "${key}"`)
+  }
+  for (const key of Object.keys(fsWatch)) {
+    // `watchRelative` is derived by the adapter, not read from the user.
+    if (key === 'watchRelative') continue
+    assert.ok(fsTable.includes(key), `the fs-watch field table is missing "${key}"`)
+  }
+})
+
+test('the field table of a kind is the adapter table itself', () => {
+  assert.deepEqual(sourceFieldTable(HTTP_POLL_KIND), [...HTTP_POLL_DEFINITION_FIELDS])
+  assert.deepEqual(sourceFieldTable(FS_WATCH_KIND), [...FS_WATCH_DEFINITION_FIELDS])
+})
+
+test('the fs-watch field table has no interval and no credential fields', () => {
+  assert.equal(FS_WATCH_DEFINITION_FIELDS.includes('intervalMs'), false)
+  assert.equal(FS_WATCH_DEFINITION_FIELDS.includes('tokenEnv'), false)
+  assert.equal(FS_WATCH_DEFINITION_FIELDS.includes('tokenHeader'), false)
+})
+
+/* -------------------------------------------------------------------------- *
  * The validator — the accepting paths
  * -------------------------------------------------------------------------- */
 
@@ -102,6 +185,8 @@ test('a well formed http-poll source is accepted', () => {
     intervalMs: 30000,
     tokenEnv: 'BUILD_TOKEN',
     tokenHeader: { name: 'X-Token', env: 'BUILD_TOKEN' },
+    subjectKind: 'ticket',
+    workspacePath: '/tmp/flowboard-workspace',
   })
 
   assert.equal(result.ok, true)
@@ -110,6 +195,8 @@ test('a well formed http-poll source is accepted', () => {
   assert.equal(result.source.intervalMs, 30000)
   assert.equal(result.source.tokenEnv, 'BUILD_TOKEN')
   assert.deepEqual(result.source.tokenHeader, { name: 'X-Token', env: 'BUILD_TOKEN' })
+  assert.equal(result.source.subjectKind, 'ticket')
+  assert.equal(result.source.workspacePath, '/tmp/flowboard-workspace')
 })
 
 test('a source without an interval gets the default one', () => {
@@ -117,6 +204,8 @@ test('a source without an interval gets the default one', () => {
     id: 'src-1',
     kind: HTTP_POLL_KIND,
     url: 'http://example.com/',
+    subjectKind: 'ticket',
+    workspacePath: '/tmp/flowboard-workspace',
   })
 
   assert.equal(result.ok, true)
@@ -124,7 +213,13 @@ test('a source without an interval gets the default one', () => {
 })
 
 test('a source without a label falls back to its id', () => {
-  const result = validateSourceDef({ id: 'src-1', kind: HTTP_POLL_KIND, url: 'http://example.com/' })
+  const result = validateSourceDef({
+    id: 'src-1',
+    kind: HTTP_POLL_KIND,
+    url: 'http://example.com/',
+    subjectKind: 'ticket',
+    workspacePath: '/tmp/flowboard-workspace',
+  })
 
   assert.equal(result.ok, true)
   assert.equal(result.source.label, 'src-1')
@@ -136,10 +231,12 @@ test('a well formed fs-watch source is accepted', () => {
     id: 'src-2',
     kind: FS_WATCH_KIND,
     watch: os.tmpdir(),
+    workspacePath: '/tmp/flowboard-workspace',
   })
 
   assert.equal(result.ok, true)
   assert.equal(result.source.watch, os.tmpdir())
+  assert.equal(result.source.workspacePath, '/tmp/flowboard-workspace')
 })
 
 test('a built-in source may keep its id and change its label', () => {
@@ -352,6 +449,199 @@ test('a source without an id is refused in create mode', () => {
 })
 
 /* -------------------------------------------------------------------------- *
+ * The nested structures are closed too (R2)
+ * -------------------------------------------------------------------------- */
+
+test('an unknown key inside a condition is refused and the path is named', () => {
+  const result = validateSourceDef({
+    id: 'src-1',
+    kind: HTTP_POLL_KIND,
+    url: 'http://example.com/',
+    subjectKind: 'ticket',
+    workspacePath: '/tmp/flowboard-workspace',
+    condition: { path: '$.state', op: 'eq', value: 'open', foo: 'bar' },
+  })
+
+  assert.equal(result.ok, false)
+  assert.ok(result.errors.some((error) => error.includes('condition.foo')))
+})
+
+test('an unknown key inside a model is refused and the path is named', () => {
+  const result = validateSourceDef({
+    id: 'src-1',
+    kind: HTTP_POLL_KIND,
+    url: 'http://example.com/',
+    subjectKind: 'ticket',
+    workspacePath: '/tmp/flowboard-workspace',
+    model: { provider: 'deepseek-official', model: 'deepseek-chat', foo: 'bar' },
+  })
+
+  assert.equal(result.ok, false)
+  assert.ok(result.errors.some((error) => error.includes('model.foo')))
+})
+
+test('an unknown key inside a tokenHeader is refused and the path is named', () => {
+  const result = validateSourceDef({
+    id: 'src-1',
+    kind: HTTP_POLL_KIND,
+    url: 'http://example.com/',
+    subjectKind: 'ticket',
+    workspacePath: '/tmp/flowboard-workspace',
+    tokenHeader: { name: 'x-api-token', env: 'POLL_TOKEN', foo: 'bar' },
+  })
+
+  assert.equal(result.ok, false)
+  assert.ok(result.errors.some((error) => error.includes('tokenHeader.foo')))
+})
+
+/* -------------------------------------------------------------------------- *
+ * The adapter is the second layer (R3)
+ * -------------------------------------------------------------------------- */
+
+test('an http-poll source without a subjectKind is refused', () => {
+  const result = validateSourceDef({
+    id: 'src-1',
+    kind: HTTP_POLL_KIND,
+    url: 'http://example.com/',
+    workspacePath: '/tmp/flowboard-workspace',
+  })
+
+  assert.equal(result.ok, false)
+  assert.ok(result.errors.some((error) => error.includes('subjectKind')))
+})
+
+test('an http-poll source without a workspacePath is refused', () => {
+  const result = validateSourceDef({
+    id: 'src-1',
+    kind: HTTP_POLL_KIND,
+    url: 'http://example.com/',
+    subjectKind: 'ticket',
+  })
+
+  assert.equal(result.ok, false)
+  assert.ok(result.errors.some((error) => error.includes('workspacePath')))
+})
+
+test('an fs-watch source without a workspacePath is refused', () => {
+  const result = validateSourceDef({ id: 'src-2', kind: FS_WATCH_KIND, watch: os.tmpdir() })
+
+  assert.equal(result.ok, false)
+  assert.ok(result.errors.some((error) => error.includes('workspacePath')))
+})
+
+test('an fs-watch source with an interval is refused', () => {
+  const result = validateSourceDef({
+    id: 'src-2',
+    kind: FS_WATCH_KIND,
+    watch: os.tmpdir(),
+    workspacePath: '/tmp/flowboard-workspace',
+    intervalMs: 30000,
+  })
+
+  assert.equal(result.ok, false)
+  assert.ok(result.errors.some((error) => error.includes('intervalMs')))
+})
+
+test('an fs-watch source with a tokenEnv is refused', () => {
+  const result = validateSourceDef({
+    id: 'src-2',
+    kind: FS_WATCH_KIND,
+    watch: os.tmpdir(),
+    workspacePath: '/tmp/flowboard-workspace',
+    tokenEnv: 'WATCH_TOKEN',
+  })
+
+  assert.equal(result.ok, false)
+  assert.ok(result.errors.some((error) => error.includes('tokenEnv')))
+})
+
+test('the normalized definition is the adapter one', () => {
+  const result = validateSourceDef({
+    id: 'src-1',
+    kind: HTTP_POLL_KIND,
+    url: 'http://example.com/',
+    subjectKind: 'ticket',
+    workspacePath: '/tmp/flowboard-workspace',
+  })
+
+  assert.equal(result.ok, true)
+  // The adapter fills its own defaults in.
+  assert.equal(result.source.method, 'GET')
+  assert.equal(result.source.path, '$.data.items')
+  assert.equal(result.source.timeoutMs, 10000)
+  assert.equal(result.source.maxBackoffMs, 300000)
+  assert.equal(result.source.intervalMs, DEFAULT_INTERVAL_MS)
+})
+
+test('a derived field does not break the write-back', async (t) => {
+  const dir = tempDir(t)
+
+  // The adapter's own output carries `watchRelative`, which it *derives*.
+  // The definition table does not name it, so the write-back has to drop it
+  // — otherwise the adapter's output would be refused by the next
+  // validation and the source could never be saved.
+  const definition = normalizeFsWatchDefinition({
+    id: 'src-2',
+    kind: FS_WATCH_KIND,
+    label: 'Watch',
+    enabled: true,
+    watch: os.tmpdir(),
+    workspacePath: '/tmp/flowboard-workspace',
+  })
+  assert.equal(typeof definition.watchRelative, 'string')
+
+  await saveSourcesConfig(dir, { sources: [definition] })
+
+  const config = loadSourcesConfig(dir)
+  const source = config.sources.find((entry) => entry.id === 'src-2')
+  assert.equal(source.error, null)
+  assert.equal(source.enabled, true)
+})
+
+test('an adapter error disables only that source', (t) => {  const dir = tempDir(t)
+  fs.writeFileSync(
+    path.join(dir, SOURCES_CONFIG_FILE_NAME),
+    JSON.stringify({
+      version: 1,
+      sources: [
+        {
+          id: 'ok-1',
+          kind: HTTP_POLL_KIND,
+          label: 'Good',
+          enabled: true,
+          url: 'http://example.com/',
+          subjectKind: 'ticket',
+          workspacePath: '/tmp/flowboard-workspace',
+        },
+        {
+          id: 'bad-1',
+          kind: HTTP_POLL_KIND,
+          label: 'Bad',
+          enabled: true,
+          url: 'http://example.com/',
+          subjectKind: 'ticket',
+          workspacePath: '/tmp/flowboard-workspace',
+          condition: { path: '$.s', op: 'eq', foo: 'bar' },
+        },
+      ],
+    }),
+  )
+
+  const config = loadSourcesConfig(dir)
+
+  const good = config.sources.find((entry) => entry.id === 'ok-1')
+  const bad = config.sources.find((entry) => entry.id === 'bad-1')
+
+  // The broken source is disabled and says why…
+  assert.equal(bad.enabled, false)
+  assert.match(bad.error, /condition\.foo/)
+  // …and every other source keeps working.
+  assert.equal(good.enabled, true)
+  assert.equal(good.error, null)
+  assert.equal(config.error, null)
+})
+
+/* -------------------------------------------------------------------------- *
  * Redaction
  * -------------------------------------------------------------------------- */
 
@@ -390,7 +680,18 @@ test('the configuration is written atomically and read back', async (t) => {
   const dir = tempDir(t)
 
   await saveSourcesConfig(dir, {
-    sources: [{ id: 'src-1', kind: HTTP_POLL_KIND, label: 'Build', enabled: true, url: 'http://example.com/', intervalMs: 30000 }],
+    sources: [
+      {
+        id: 'src-1',
+        kind: HTTP_POLL_KIND,
+        label: 'Build',
+        enabled: true,
+        url: 'http://example.com/',
+        intervalMs: 30000,
+        subjectKind: 'ticket',
+        workspacePath: '/tmp/flowboard-workspace',
+      },
+    ],
   })
 
   const raw = readFile(dir)
@@ -409,7 +710,17 @@ test('the file is picked up without a restart', async (t) => {
   const dir = tempDir(t)
 
   await saveSourcesConfig(dir, {
-    sources: [{ id: 'src-1', kind: HTTP_POLL_KIND, label: 'Build', enabled: true, url: 'http://example.com/' }],
+    sources: [
+      {
+        id: 'src-1',
+        kind: HTTP_POLL_KIND,
+        label: 'Build',
+        enabled: true,
+        url: 'http://example.com/',
+        subjectKind: 'ticket',
+        workspacePath: '/tmp/flowboard-workspace',
+      },
+    ],
   })
 
   // The user edits the file by hand.
@@ -417,7 +728,16 @@ test('the file is picked up without a restart', async (t) => {
     path.join(dir, SOURCES_CONFIG_FILE_NAME),
     JSON.stringify({
       version: 1,
-      sources: [{ id: 'src-9', kind: FS_WATCH_KIND, label: 'By hand', enabled: true, watch: os.tmpdir() }],
+      sources: [
+        {
+          id: 'src-9',
+          kind: FS_WATCH_KIND,
+          label: 'By hand',
+          enabled: true,
+          watch: os.tmpdir(),
+          workspacePath: '/tmp/flowboard-workspace',
+        },
+      ],
     }),
   )
 
@@ -543,7 +863,18 @@ test('an update writes the new state and reads it back', async (t) => {
 
   const stored = await updateSourcesConfig(dir, (config) => ({
     ...config,
-    sources: [...config.sources, { id: 'src-1', kind: HTTP_POLL_KIND, label: 'Build', enabled: true, url: 'http://example.com/' }],
+    sources: [
+      ...config.sources,
+      {
+        id: 'src-1',
+        kind: HTTP_POLL_KIND,
+        label: 'Build',
+        enabled: true,
+        url: 'http://example.com/',
+        subjectKind: 'ticket',
+        workspacePath: '/tmp/flowboard-workspace',
+      },
+    ],
   }))
 
   assert.ok(stored.sources.some((source) => source.id === 'src-1'))
@@ -566,6 +897,12 @@ test('a fresh source id is usable', () => {
   const id = newSourceId()
 
   assert.match(id, /^src-[0-9a-f]{8}$/)
-  const result = validateSourceDef({ id, kind: HTTP_POLL_KIND, url: 'http://example.com/' })
+  const result = validateSourceDef({
+    id,
+    kind: HTTP_POLL_KIND,
+    url: 'http://example.com/',
+    subjectKind: 'ticket',
+    workspacePath: '/tmp/flowboard-workspace',
+  })
   assert.equal(result.ok, true)
 })

@@ -123,6 +123,9 @@ export const HTTP_POLL_SOURCE_KIND = 'http-poll'
 /** Smallest allowed poll interval, in milliseconds. */
 export const MIN_INTERVAL_MS = 5000
 
+/** Default poll interval, in milliseconds. */
+export const DEFAULT_INTERVAL_MS = 60000
+
 /** Default request timeout, in milliseconds. */
 export const DEFAULT_TIMEOUT_MS = 10000
 
@@ -162,6 +165,75 @@ export const HTTP_POLL_ERROR_TYPES = Object.freeze([
   'unsupported_protocol',
   'invalid_definition',
 ])
+
+/**
+ * The closed field table of an `http-poll` source definition.
+ *
+ * This table is the **single source of truth** for the fields an
+ * `http-poll` definition may carry. The configuration layer (P2-1) reads it
+ * instead of keeping a parallel list: a field that is not named here is
+ * refused by the configuration layer, so the two layers can never drift
+ * apart.
+ *
+ * The table names the *definition* fields. The nested structures have their
+ * own closed tables:
+ *
+ * | structure | fields |
+ * | --- | --- |
+ * | `condition` | `path`, `op`, `value?` |
+ * | `model` | `provider`, `model`, `reasoningEffort?`, `maxTokens?` |
+ * | `tokenHeader` | `name`, `env` |
+ *
+ * @type {readonly string[]}
+ */
+export const HTTP_POLL_DEFINITION_FIELDS = Object.freeze([
+  'id',
+  'kind',
+  'label',
+  'enabled',
+  'url',
+  'method',
+  'headers',
+  'body',
+  'tokenEnv',
+  'tokenHeader',
+  'intervalMs',
+  'timeoutMs',
+  'maxBackoffMs',
+  'path',
+  'condition',
+  'subjectKind',
+  'subjectIdPath',
+  'titlePath',
+  'dedupeKeyPath',
+  'promptTemplate',
+  'workspacePath',
+  'agentPreset',
+  'permissionPreset',
+  'workflow',
+  'model',
+])
+
+/**
+ * The closed field table of a `condition`.
+ *
+ * @type {readonly string[]}
+ */
+export const CONDITION_FIELDS = Object.freeze(['path', 'op', 'value'])
+
+/**
+ * The closed field table of a `model` selection.
+ *
+ * @type {readonly string[]}
+ */
+export const MODEL_FIELDS = Object.freeze(['provider', 'model', 'reasoningEffort', 'maxTokens'])
+
+/**
+ * The closed field table of a `tokenHeader`.
+ *
+ * @type {readonly string[]}
+ */
+export const TOKEN_HEADER_FIELDS = Object.freeze(['name', 'env'])
 
 /* -------------------------------------------------------------------------- *
  * Small helpers
@@ -466,9 +538,7 @@ export function normalizeHttpPollDefinition(raw) {
 
   const condition = normalizeCondition(raw.condition)
 
-  const tokenHeader = isPlainObject(raw.tokenHeader)
-    ? { name: readString(raw.tokenHeader.name), env: readString(raw.tokenHeader.env) }
-    : undefined
+  const tokenHeader = normalizeTokenHeader(raw.tokenHeader)
 
   const definition = {
     id,
@@ -477,7 +547,7 @@ export function normalizeHttpPollDefinition(raw) {
     enabled: typeof raw.enabled === 'boolean' ? raw.enabled : true,
     url,
     method,
-    intervalMs: Math.max(MIN_INTERVAL_MS, readPositiveInt(raw.intervalMs, MIN_INTERVAL_MS)),
+    intervalMs: Math.max(MIN_INTERVAL_MS, readPositiveInt(raw.intervalMs, DEFAULT_INTERVAL_MS)),
     timeoutMs: readPositiveInt(raw.timeoutMs, DEFAULT_TIMEOUT_MS),
     maxBackoffMs: Math.max(MIN_INTERVAL_MS, readPositiveInt(raw.maxBackoffMs, DEFAULT_MAX_BACKOFF_MS)),
     path: readString(raw.path) ?? DEFAULT_PATH,
@@ -490,7 +560,7 @@ export function normalizeHttpPollDefinition(raw) {
     agentPreset: readString(raw.agentPreset),
     permissionPreset: readString(raw.permissionPreset),
     workflow: readString(raw.workflow),
-    model: isPlainObject(raw.model) ? { ...raw.model } : undefined,
+    model: normalizeModel(raw.model),
     tokenEnv: readString(raw.tokenEnv),
     tokenHeader,
     headers: isPlainObject(raw.headers) ? { ...raw.headers } : undefined,
@@ -503,7 +573,32 @@ export function normalizeHttpPollDefinition(raw) {
 }
 
 /**
+ * Refuse the unknown keys of a nested structure.
+ *
+ * The nested structures of a definition are closed too: a `condition` that
+ * carries a key this build does not know is a definition this build does not
+ * understand, and it must not be silently dropped. The message names the
+ * full path of the offending key, so the operator knows where to look.
+ *
+ * @param {unknown} value - the nested structure
+ * @param {readonly string[]} fields - the allowed fields
+ * @param {string} path - the path of the structure, for the message
+ * @returns {void}
+ * @throws {HttpPollError} when the structure carries an unknown key
+ */
+function assertClosedKeys(value, fields, path) {
+  if (!isPlainObject(value)) return
+  for (const key of Object.keys(value)) {
+    if (fields.includes(key)) continue
+    throw new HttpPollError('invalid_definition', `unknown field "${path}.${key}"`)
+  }
+}
+
+/**
  * Normalize the condition of a definition.
+ *
+ * The condition is closed: it carries a `path`, an `op` and an optional
+ * `value`, and nothing else.
  *
  * @param {unknown} raw - the raw condition
  * @returns {{ path: string, op: string, value?: unknown } | undefined} the condition
@@ -514,6 +609,7 @@ function normalizeCondition(raw) {
   if (!isPlainObject(raw)) {
     throw new HttpPollError('invalid_definition', 'condition must be an object')
   }
+  assertClosedKeys(raw, CONDITION_FIELDS, 'condition')
   const path = readString(raw.path) ?? ''
   if (path === '') {
     throw new HttpPollError('invalid_definition', 'condition needs a path')
@@ -525,6 +621,67 @@ function normalizeCondition(raw) {
   const condition = { path, op }
   if (raw.value !== undefined) condition.value = raw.value
   return condition
+}
+
+/**
+ * Normalize the model selection of a definition.
+ *
+ * The selection is closed: it names a provider route, a model id and the two
+ * optional knobs, and nothing else.
+ *
+ * @param {unknown} raw - the raw model selection
+ * @returns {{ provider: string, model: string, reasoningEffort?: string, maxTokens?: number } | undefined} the selection
+ * @throws {HttpPollError} when the selection carries an unknown key
+ */
+function normalizeModel(raw) {
+  if (raw === undefined || raw === null) return undefined
+  if (!isPlainObject(raw)) {
+    throw new HttpPollError('invalid_definition', 'model must be an object')
+  }
+  assertClosedKeys(raw, MODEL_FIELDS, 'model')
+  const provider = readString(raw.provider) ?? ''
+  if (provider === '') {
+    throw new HttpPollError('invalid_definition', 'model needs a provider')
+  }
+  const model = readString(raw.model) ?? ''
+  if (model === '') {
+    throw new HttpPollError('invalid_definition', 'model needs a model id')
+  }
+  const selection = { provider, model }
+  const effort = readString(raw.reasoningEffort)
+  if (effort !== undefined) selection.reasoningEffort = effort
+  if (raw.maxTokens !== undefined) {
+    const maxTokens = raw.maxTokens
+    if (typeof maxTokens !== 'number' || !Number.isInteger(maxTokens) || maxTokens <= 0) {
+      throw new HttpPollError('invalid_definition', 'model.maxTokens must be a positive integer')
+    }
+    selection.maxTokens = maxTokens
+  }
+  return selection
+}
+
+/**
+ * Normalize the header the credential is sent in.
+ *
+ * The header is closed: it names the header and the environment variable the
+ * credential comes from, and nothing else.
+ *
+ * @param {unknown} raw - the raw token header
+ * @returns {{ name?: string, env?: string } | undefined} the header
+ * @throws {HttpPollError} when the header carries an unknown key
+ */
+function normalizeTokenHeader(raw) {
+  if (raw === undefined || raw === null) return undefined
+  if (!isPlainObject(raw)) {
+    throw new HttpPollError('invalid_definition', 'tokenHeader must be an object')
+  }
+  assertClosedKeys(raw, TOKEN_HEADER_FIELDS, 'tokenHeader')
+  const header = {}
+  const name = readString(raw.name)
+  if (name !== undefined) header.name = name
+  const env = readString(raw.env)
+  if (env !== undefined) header.env = env
+  return header
 }
 
 /**

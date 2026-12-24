@@ -27,7 +27,9 @@ import { fileURLToPath } from 'node:url'
 import {
   CONDITION_OPS,
   DEFAULT_MAX_BACKOFF_MS,
+  DEFAULT_INTERVAL_MS,
   DEFAULT_TIMEOUT_MS,
+  HTTP_POLL_DEFINITION_FIELDS,
   HTTP_POLL_ERROR_TYPES,
   HTTP_POLL_SOURCE_KIND,
   MAX_RESPONSE_BYTES,
@@ -533,6 +535,84 @@ test('the condition operator set is closed', () => {
   )
   assert.equal(CONDITION_OPS.includes('like'), false)
   assert.equal(CONDITION_OPS.includes('regex'), false)
+})
+
+/* -------------------------------------------------------------------------- *
+ * The definition contract (P2-1R)
+ * -------------------------------------------------------------------------- */
+
+test('the definition field table names every field the adapter reads', () => {
+  // The table is the single source of truth: the configuration layer
+  // enforces it, so a field the adapter reads must be in it.
+  for (const field of [
+    'id',
+    'kind',
+    'label',
+    'enabled',
+    'url',
+    'method',
+    'headers',
+    'body',
+    'tokenEnv',
+    'tokenHeader',
+    'intervalMs',
+    'timeoutMs',
+    'maxBackoffMs',
+    'path',
+    'condition',
+    'subjectKind',
+    'subjectIdPath',
+    'titlePath',
+    'dedupeKeyPath',
+    'promptTemplate',
+    'workspacePath',
+    'agentPreset',
+    'permissionPreset',
+    'workflow',
+    'model',
+  ]) {
+    assert.ok(HTTP_POLL_DEFINITION_FIELDS.includes(field), `the field table is missing "${field}"`)
+  }
+})
+
+test('the default interval is a minute, not the floor', () => {
+  const definition = normalizeHttpPollDefinition(def({ intervalMs: undefined }))
+
+  assert.equal(definition.intervalMs, DEFAULT_INTERVAL_MS)
+  assert.equal(DEFAULT_INTERVAL_MS, 60000)
+})
+
+test('an explicit interval is kept as it is', () => {
+  const definition = normalizeHttpPollDefinition(def({ intervalMs: 30000 }))
+
+  assert.equal(definition.intervalMs, 30000)
+})
+
+test('an interval below the floor is raised to the floor', () => {
+  const definition = normalizeHttpPollDefinition(def({ intervalMs: 1234 }))
+
+  assert.equal(definition.intervalMs, MIN_INTERVAL_MS)
+})
+
+test('an unknown key inside a condition is refused and the path is named', () => {
+  assert.throws(
+    () => normalizeHttpPollDefinition(def({ condition: { path: '$.s', op: 'eq', value: 'x', foo: 'bar' } })),
+    /condition\.foo/,
+  )
+})
+
+test('an unknown key inside a model is refused and the path is named', () => {
+  assert.throws(
+    () => normalizeHttpPollDefinition(def({ model: { provider: 'p', model: 'm', foo: 'bar' } })),
+    /model\.foo/,
+  )
+})
+
+test('an unknown key inside a tokenHeader is refused and the path is named', () => {
+  assert.throws(
+    () => normalizeHttpPollDefinition(def({ tokenHeader: { name: 'x', env: 'E', foo: 'bar' } })),
+    /tokenHeader\.foo/,
+  )
 })
 
 test('eq matches equal values only', () => {

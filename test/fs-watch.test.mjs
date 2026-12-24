@@ -34,6 +34,7 @@ import {
   DEFAULT_DEBOUNCE_MS,
   DEFAULT_MAX_PENDING,
   DEFAULT_MAX_WAIT_MS,
+  FS_WATCH_DEFINITION_FIELDS,
   FS_WATCH_SOURCE_KIND,
   MAX_CHANGED_PATHS,
   createFsWatchSource,
@@ -188,6 +189,42 @@ async function withTempDir(body) {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 }
+
+/* -------------------------------------------------------------------------- *
+ * The definition contract (P2-1R)
+ * -------------------------------------------------------------------------- */
+
+test('the definition field table names every field the adapter reads', () => {
+  for (const field of [
+    'id',
+    'kind',
+    'label',
+    'enabled',
+    'watch',
+    'filter',
+    'debounceMs',
+    'maxWaitMs',
+    'maxPending',
+    'allowBroadWatch',
+    'subjectKind',
+    'titleTemplate',
+    'promptTemplate',
+    'workspacePath',
+    'agentPreset',
+    'permissionPreset',
+    'workflow',
+  ]) {
+    assert.ok(FS_WATCH_DEFINITION_FIELDS.includes(field), `the field table is missing "${field}"`)
+  }
+})
+
+test('the definition field table has no interval and no credential fields', () => {
+  // An `fs-watch` source watches a local directory: there is nothing to
+  // poll and nothing to authenticate.
+  assert.equal(FS_WATCH_DEFINITION_FIELDS.includes('intervalMs'), false)
+  assert.equal(FS_WATCH_DEFINITION_FIELDS.includes('tokenEnv'), false)
+  assert.equal(FS_WATCH_DEFINITION_FIELDS.includes('tokenHeader'), false)
+})
 
 /* -------------------------------------------------------------------------- *
  * glob
