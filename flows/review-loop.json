@@ -1,0 +1,38 @@
+{
+  "name": "review-loop",
+  "entry": "review",
+  "steps": {
+    "review": {
+      "prompt_file": "prompts/review.md",
+      "on_pass": "fix",
+      "on_fail": {
+        "product": "fix",
+        "test": "done",
+        "environment": "done",
+        "unknown": "done"
+      },
+      "max_runs": 2,
+      "once": false,
+      "timeout": "30m",
+      "agent_preset": "standard",
+      "permission_preset": "read-only",
+      "workspace_path": null
+    },
+    "fix": {
+      "prompt_file": "prompts/fix.md",
+      "on_pass": "review",
+      "on_fail": {
+        "product": "fix",
+        "test": "done",
+        "environment": "done",
+        "unknown": "done"
+      },
+      "max_runs": 2,
+      "once": false,
+      "timeout": "30m",
+      "agent_preset": "standard",
+      "permission_preset": "read-only",
+      "workspace_path": null
+    }
+  }
+}

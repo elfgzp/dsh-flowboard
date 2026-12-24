@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Flowboard",
+    "description": "Event-driven workflow scheduling inside DeepSeek Harness: detection sources feed events, each event opens a native DSH session, and a fixed workflow carries the flow to a terminal state. The panel shows the sources, the loaded workflows, the running flows, and the event trail."
+  }
+}
