@@ -1,14 +1,3 @@
-/**
- * Public SDK of dsh-flowboard for third-party source adapters.
- *
- * Everything exported here is part of the stable extension surface: pure
- * standard-library code, no runtime dependencies, and no platform-specific
- * knowledge. An adapter imports `dsh-flowboard/sdk` and never reaches into
- * core internals.
- *
- * @module dsh-flowboard/sdk
- */
-
 export {
   BUILTIN_KINDS,
   builtinKindSpec,
