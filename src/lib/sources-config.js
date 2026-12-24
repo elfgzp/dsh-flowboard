@@ -71,14 +71,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 
+import './builtin-kinds.js'
+import { FS_WATCH_SOURCE_KIND } from './fs-watch.js'
 import { FLOWBOARD_DIR, resolveDshHome } from './paths.js'
-import { FS_WATCH_DEFINITION_FIELDS, FS_WATCH_DERIVED_FIELDS, FS_WATCH_SOURCE_KIND, normalizeFsWatchDefinition } from './fs-watch.js'
+import { sourceKindRegistry } from './source-kinds.js'
 import {
   DEFAULT_INTERVAL_MS,
-  HTTP_POLL_DEFINITION_FIELDS,
   HTTP_POLL_SOURCE_KIND,
   MIN_INTERVAL_MS,
-  normalizeHttpPollDefinition,
   redactSecretKeys,
 } from './http-poll.js'
 import {
@@ -161,10 +161,6 @@ const BUILTIN_KIND_BY_ID = Object.freeze({
  *
  * @type {Record<string, readonly string[]>}
  */
-const DERIVED_FIELDS_BY_KIND = Object.freeze({
-  [FS_WATCH_KIND]: FS_WATCH_DERIVED_FIELDS,
-})
-
 /** The default label of each built-in source. */
 const BUILTIN_LABEL_BY_ID = Object.freeze({
   [MANUAL_SOURCE_ID]: 'Manual trigger',
@@ -287,7 +283,7 @@ function stripError(value) {
  */
 function stripDerivedFields(value) {
   const copy = stripError(value)
-  for (const derived of DERIVED_FIELDS_BY_KIND[readString(copy.kind) ?? ''] ?? []) {
+  for (const derived of sourceKindRegistry.derivedOf(readString(copy.kind) ?? '')) {
     delete copy[derived]
   }
   return copy
@@ -336,10 +332,7 @@ function scanForLiteralSecrets(raw, prefix = [], depth = 0) {
  * @returns {string[] | null} the allowed fields, or null for an unknown kind
  */
 export function sourceFieldTable(kind) {
-  if (kind === MANUAL_SOURCE_KIND || kind === LOOPBACK_SOURCE_KIND) return BUILTIN_FIELDS
-  if (kind === HTTP_POLL_KIND) return HTTP_POLL_DEFINITION_FIELDS
-  if (kind === FS_WATCH_KIND) return FS_WATCH_DEFINITION_FIELDS
-  return null
+  return sourceKindRegistry.fieldsOf(kind) ?? null
 }
 
 /**
@@ -630,7 +623,7 @@ export function validateSourceDef(raw, options = {}) {
   //
   //    An adapter that refuses the definition disables **that source** and
   //    nothing else: the other sources in the file keep working.
-  if (errors.length === 0 && (kind === HTTP_POLL_KIND || kind === FS_WATCH_KIND)) {
+  if (errors.length === 0 && sourceKindRegistry.normalizeOf(kind) !== null) {
     const normalized = normalizeWithAdapter(kind, merged)
     if (normalized.ok) {
       Object.assign(source, normalized.source)
@@ -661,13 +654,11 @@ export function validateSourceDef(raw, options = {}) {
  */
 export function normalizeWithAdapter(kind, definition) {
   try {
-    if (kind === HTTP_POLL_KIND) {
-      return { ok: true, source: normalizeHttpPollDefinition(definition) }
+    const normalize = sourceKindRegistry.normalizeOf(kind)
+    if (typeof normalize !== 'function') {
+      return { ok: false, errors: [`no adapter for the source kind "${kind}"`] }
     }
-    if (kind === FS_WATCH_KIND) {
-      return { ok: true, source: normalizeFsWatchDefinition(definition) }
-    }
-    return { ok: false, errors: [`no adapter for the source kind "${kind}"`] }
+    return { ok: true, source: normalize(definition) }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     return { ok: false, errors: [message] }

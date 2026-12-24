@@ -871,6 +871,17 @@ window.__ModuleLoader__.load({
      */
     const USER_SOURCE_KINDS = Object.freeze([HTTP_POLL_KIND, FS_WATCH_KIND])
 
+    /** Kinds registered by third-party bundles through `GET /source-kinds`. */
+    let registeredKinds = []
+
+    /** The locale currently bound by the host, used to label registered kinds. */
+    let activeLocale = 'zh'
+
+    /** @returns {string} the active locale key */
+    function ctxLocale() {
+      return activeLocale
+    }
+
     /**
      * The closed condition operator set of the HTTP polling source.
      * @type {string[]}
@@ -959,17 +970,35 @@ window.__ModuleLoader__.load({
     function sourceFieldsOf(kind) {
       if (kind === HTTP_POLL_KIND) return HTTP_POLL_SOURCE_FIELDS
       if (kind === FS_WATCH_KIND) return FS_WATCH_SOURCE_FIELDS
+      const registered = registeredKinds.find((entry) => entry.kind === kind)
+      if (registered !== undefined) {
+        const base = [
+          { name: 'label', type: 'text', labelKey: 'source.label' },
+          { name: 'enabled', type: 'boolean', labelKey: 'source.enabled' },
+        ]
+        return [
+          ...base,
+          ...(Array.isArray(registered.clientFields) ? registered.clientFields : []).map((field) => ({
+            ...field,
+            labelKey: field.labelKey ?? `kind.${kind}.${field.name}`,
+            label: field.label ?? field.name,
+          })),
+        ]
+      }
       return []
     }
 
     /**
      * Whether a kind is one a user may configure.
      *
+     * Built-ins and every kind registered by an installed bundle are
+     * configurable; the panel holds no list of platform-specific kinds.
+     *
      * @param {string} kind - the candidate kind
      * @returns {boolean} true for a configurable kind
      */
     function isUserSourceKind(kind) {
-      return USER_SOURCE_KINDS.includes(kind)
+      return USER_SOURCE_KINDS.includes(kind) || registeredKinds.some((entry) => entry.kind === kind)
     }
 
     /**
@@ -1143,7 +1172,13 @@ window.__ModuleLoader__.load({
         .replace(/-+$/, '')
         .slice(0, 40)
       const base = slug === '' ? 'source' : slug
-      const prefix = kind === FS_WATCH_KIND ? 'watch' : 'poll'
+      const registered = registeredKinds.find((entry) => entry.kind === kind)
+      const prefix =
+        registered && typeof registered.idPrefix === 'string' && registered.idPrefix !== ''
+          ? registered.idPrefix
+          : kind === FS_WATCH_KIND
+            ? 'watch'
+            : 'poll'
       return `${prefix}-${base}`
     }
 
@@ -1414,7 +1449,7 @@ window.__ModuleLoader__.load({
           )
         }
 
-        const label = h('span', { style: S.label }, t(field.labelKey))
+        const label = h('span', { style: S.label }, field.label ?? t(field.labelKey))
         if (field.type === 'select') {
           return h(
             'label',
@@ -1485,8 +1520,20 @@ window.__ModuleLoader__.load({
                   onChange: (event) => props.onKind(event.target.value),
                 },
                 h('option', { value: '' }, t('source.kindPick')),
-                USER_SOURCE_KINDS.map((kind) =>
-                  h('option', { key: kind, value: kind }, t(`source.kind.${kind}`)),
+                [
+                  ...USER_SOURCE_KINDS.map((kind) => ({
+                    kind,
+                    title: t(`source.kind.${kind}`),
+                  })),
+                  ...registeredKinds
+                    .filter((entry) => !USER_SOURCE_KINDS.includes(entry.kind))
+                    .map((entry) => ({
+                      kind: entry.kind,
+                      title:
+                        (entry.label && (entry.label[ctxLocale()] ?? entry.label.en)) || entry.kind,
+                    })),
+                ].map((entry) =>
+                  h('option', { key: entry.kind, value: entry.kind }, entry.title),
                 ),
               ),
           editing ? h('span', { style: { ...S.mono, fontSize: 11 } }, props.id) : null,
@@ -2378,8 +2425,12 @@ window.__ModuleLoader__.load({
        */
       const loadSources = React.useCallback(async () => {
         try {
-          const data = await apiGet('/sources')
+          const [data, kinds] = await Promise.all([
+            apiGet('/sources'),
+            apiGet('/source-kinds').catch(() => []),
+          ])
           if (!aliveRef.current) return
+          registeredKinds = asList(kinds)
           setSources({ status: 'ready', data: asList(data), error: '' })
         } catch (error) {
           failed(setSources, error)
@@ -2926,6 +2977,7 @@ window.__ModuleLoader__.load({
           'flowboard: dictionaries',
         )
         const t = ctx.locale.bind(NS)
+        activeLocale = typeof ctx.locale?.current === 'function' ? ctx.locale.current() : 'zh'
 
         // ① The sidebar entry. Its `id` MUST equal the main slot's `key`.
         ctx.slots.inject('sidebar.panellist', () =>

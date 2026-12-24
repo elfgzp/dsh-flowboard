@@ -147,6 +147,7 @@ curl -X POST http://127.0.0.1:<port>/flowboard/ingest \
 - [ADR 0004](docs/adr/0004-receipt-token-binding.md) — 回执用运行令牌自证身份
 - [ADR 0005](docs/adr/0005-detection-sources.md) — 检测来源的抽象与两个通用来源
 - [ADR 0006](docs/adr/0006-retry-semantics.md) — 重试的语义
+- [ADR 0007](docs/adr/0007-source-kind-registry.md) — 来源类型注册表与公开 SDK
 - [CONTEXT.md](docs/CONTEXT.md) — 术语表
 - [技术札记](docs/TECH-NOTES.md) — 在真实宿主上实测出的契约与可复制命令
 
@@ -171,8 +172,8 @@ curl -X POST http://127.0.0.1:<port>/flowboard/ingest \
 ## 零内网声明
 
 本核心插件**不含任何公司内网系统对接**，不包含内网域名、凭据或私有业务契约。
-如需接入特定平台事件，请以独立适配器插件的形式实现本插件的 `DetectionSource` 接口，
-不要修改核心包。
+如需接入特定平台事件，请以独立适配器插件的形式注入 `flowboardSources` 并注册自己的 kind，
+使用 `dsh-flowboard/sdk` 的公开契约；不要修改核心包。
 
 ## 兼容性
 
