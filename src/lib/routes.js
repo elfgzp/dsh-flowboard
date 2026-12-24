@@ -78,6 +78,7 @@ import {
   tryNormalizeEvent,
 } from './sources.js'
 import { redactSecretKeys } from './http-poll.js'
+import { sourceKindRegistry } from './source-kinds.js'
 import {
   FS_WATCH_KIND,
   HTTP_POLL_KIND,
@@ -1344,7 +1345,14 @@ export function createRoutes(deps = {}) {
     }
 
     const kind = readString(source.kind)
-    const probe = kind === HTTP_POLL_KIND ? probeHttpPoll : kind === FS_WATCH_KIND ? probeFsWatch : undefined
+    const probe =
+      kind === HTTP_POLL_KIND
+        ? probeHttpPoll
+        : kind === FS_WATCH_KIND
+          ? probeFsWatch
+          : kind === undefined
+            ? undefined
+            : sourceKindRegistry.probeOf(kind)
     if (probe === undefined) {
       respondError(
         response,
@@ -1659,6 +1667,16 @@ export function createRoutes(deps = {}) {
     }
 
     const head = segments[0]
+
+    if (head === 'source-kinds' && segments.length === 1) {
+      drainRequest(request)
+      if (method !== 'GET') {
+        methodNotAllowed(response, 'GET')
+        return
+      }
+      respondOk(response, sourceKindRegistry.snapshot())
+      return
+    }
 
     if (head === 'sources' && segments.length === 1) {
       if (method === 'GET') {

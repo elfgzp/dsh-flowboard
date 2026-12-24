@@ -54,10 +54,14 @@ import { createRoutes } from './src/lib/routes.js'
 import { createScheduler } from './src/lib/scheduler.js'
 import { createDefaultSourceRegistry } from './src/lib/sources.js'
 import { createSourcesConfigStore } from './src/lib/sources-config.js'
+import { sourceKindRegistry } from './src/lib/source-kinds.js'
 import { openStore } from './src/lib/store.js'
 
 /** Cordis function-plugin name. */
 export const name = 'dsh-flowboard'
+
+/** Cordis service a third-party bundle injects to register a source kind. */
+export const provide = 'flowboardSources'
 
 /**
  * Host services this plugin needs before it can act.
@@ -267,6 +271,30 @@ export function apply(ctx, config) {
 
   const resolved = resolveConfig(config, process.env)
   const logger = makeLogger(ctx)
+
+  // ①b The public source-kind registry. Core registers only its own kinds;
+  //     third-party bundles inject `flowboardSources` and register theirs.
+  //     Registering a kind re-reads the sources file so definitions that
+  //     were disabled while the kind was missing come back to life.
+  const sourceKindsService = {
+    registerKind(spec) {
+      const dispose = sourceKindRegistry.register(spec)
+      void refreshScheduler()
+      return () => {
+        dispose()
+        void refreshScheduler()
+      }
+    },
+    list: () => sourceKindRegistry.snapshot(),
+    get: (kind) => sourceKindRegistry.get(kind),
+    has: (kind) => sourceKindRegistry.has(kind),
+    onChange: (listener) => sourceKindRegistry.onChange(listener),
+  }
+  ctx.effect(() => {
+    if (ctx.reflect?.provide) return ctx.reflect.provide(provide, sourceKindsService)
+    if (ctx.provide) return ctx.provide(provide, sourceKindsService)
+    return () => {}
+  }, 'flowboard: source kinds')
 
   // ② The locations the plugin owns. Everything the plugin writes lives
   // under the Harness home; nothing else is touched.

@@ -71,6 +71,8 @@ import {
   normalizeFsWatchDefinition,
   watcherSignature,
 } from './fs-watch.js'
+import { sourceKindRegistry } from './source-kinds.js'
+import './builtin-kinds.js'
 import { tryNormalizeEvent } from './sources.js'
 
 /**
@@ -195,6 +197,8 @@ export function pollSignature(def) {
 export function sourceSignature(def, kind) {
   const definition = isPlainObject(def) ? def : {}
   const resolvedKind = readString(kind) ?? readString(definition.kind) ?? ''
+  const custom = sourceKindRegistry.signatureOf(resolvedKind)
+  if (typeof custom === 'function') return custom(definition)
   if (resolvedKind === FS_WATCH_KIND) return watcherSignature(definition)
   return pollSignature(definition)
 }
@@ -645,9 +649,14 @@ export function createScheduler(deps = {}) {
    * @returns {object | null} the entry, or null when the definition is unusable
    */
   function createPoller(def) {
+    const kind = readString(def?.kind)
+    const custom = kind === undefined ? undefined : sourceKindRegistry.get(kind)
     let source
     try {
-      source = createHttpPollSource(def, { fetchImpl: injected.fetchImpl, env, now })
+      source =
+        custom !== undefined && typeof custom.createPoller === 'function'
+          ? custom.createPoller(def, { fetchImpl: injected.fetchImpl, env, now })
+          : createHttpPollSource(def, { fetchImpl: injected.fetchImpl, env, now })
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)
       warn(`the polling source "${def?.id}" could not be built: ${detail}`)
@@ -655,10 +664,10 @@ export function createScheduler(deps = {}) {
     }
     return {
       id: source.id,
-      kind: HTTP_POLL_KIND,
+      kind: kind ?? HTTP_POLL_KIND,
       def,
       source,
-      signature: pollSignature(def),
+      signature: sourceSignature(def),
       failures: 0,
       lastError: null,
       lastErrorType: null,
@@ -710,7 +719,9 @@ export function createScheduler(deps = {}) {
       const id = readString(def.id)
       if (id === undefined) continue
       const kind = readString(def.kind)
-      if (kind !== HTTP_POLL_KIND && kind !== FS_WATCH_KIND) continue
+      if (kind === undefined || !sourceKindRegistry.has(kind)) continue
+      const mode = sourceKindRegistry.modeOf(kind)
+      if (mode !== 'poll' && mode !== 'watch') continue
       if (def.enabled === false) continue
       if (readString(def.error) !== undefined) continue
       usable.push(def)
@@ -790,13 +801,15 @@ export function createScheduler(deps = {}) {
     // ① The polling sources.
     for (const [id, entry] of [...pollers.entries()]) {
       const def = wanted.get(id)
-      if (def === undefined || def.kind !== HTTP_POLL_KIND) {
+      const defKind = def === undefined ? undefined : readString(def.kind)
+      const defMode = defKind === undefined ? null : sourceKindRegistry.modeOf(defKind)
+      if (def === undefined || defMode !== 'poll') {
         stopTimer(entry)
         pollers.delete(id)
         removed.push(id)
         continue
       }
-      const signature = pollSignature(def)
+      const signature = sourceSignature(def)
       if (signature !== entry.signature) {
         // The configuration changed: the timer is rebuilt, and the
         // backoff starts over — a new definition is a new source.
@@ -819,7 +832,7 @@ export function createScheduler(deps = {}) {
 
     for (const [id, def] of wanted.entries()) {
       if (pollers.has(id)) continue
-      if (def.kind !== HTTP_POLL_KIND) continue
+      if (sourceKindRegistry.modeOf(readString(def.kind) ?? '') !== 'poll') continue
       const entry = createPoller(def)
       if (entry === null) continue
       pollers.set(id, entry)
@@ -856,7 +869,7 @@ export function createScheduler(deps = {}) {
       if (entry !== undefined) {
         states.push({
           id,
-          kind: HTTP_POLL_KIND,
+          kind: entry.kind ?? HTTP_POLL_KIND,
           enabled: true,
           running: entry.timer !== null,
           failures: entry.failures,
