@@ -13,6 +13,8 @@
  * | audit | `src/lib/audit.js` | the append-only trail (`audit.jsonl`) |
  * | flows | `src/lib/flows.js` | loads and validates the closed FlowSpec set |
  * | sources | `src/lib/sources.js` | the detection-source registry and the loopback ingress fence |
+ * | sources config | `src/lib/sources-config.js` | the user's source definitions (`config/flowboard/sources.json`) |
+ * | scheduler | `src/lib/scheduler.js` | when the polling and watching sources are asked |
  * | engine | `src/lib/engine.js` | the pure state machine (`decideNext`) |
  * | executor | `src/lib/executor.js` | turns a decision into a native Session through `ctx.webhookRuntime` |
  * | receipt | `src/lib/receipt.js` | the `flowboard_report` tool and the receipt contract |
@@ -38,15 +40,20 @@
  */
 
 import { randomBytes } from 'node:crypto'
+import path from 'node:path'
 
 import { openAudit } from './src/lib/audit.js'
 import { bindFromSessionEvent } from './src/lib/bindings.js'
 import { createExecutor, EXECUTOR_KIND } from './src/lib/executor.js'
 import { loadFlows } from './src/lib/flows.js'
-import { flowboardPaths } from './src/lib/paths.js'
+import { probeFsWatch } from './src/lib/fs-watch.js'
+import { probeHttpPoll } from './src/lib/http-poll.js'
+import { FLOWBOARD_DIR, flowboardPaths, resolveDshHome } from './src/lib/paths.js'
 import { createReportTool } from './src/lib/receipt.js'
 import { createRoutes } from './src/lib/routes.js'
+import { createScheduler } from './src/lib/scheduler.js'
 import { createDefaultSourceRegistry } from './src/lib/sources.js'
+import { createSourcesConfigStore } from './src/lib/sources-config.js'
 import { openStore } from './src/lib/store.js'
 
 /** Cordis function-plugin name. */
@@ -376,8 +383,91 @@ export function apply(ctx, config) {
     'flowboard: receipt tool',
   )
 
-  // ⑨ The panel API and the loopback ingress. The route layer registers
+  // ⑨ The user's source definitions. The configuration module owns the
+  // file name and the layout; the home it resolves against is the same
+  // home the ledger uses, so the two never drift apart. The definitions
+  // live in the `config` category, next to the user's flow overrides,
+  // because a file a person edits by hand belongs to `config`.
+  const sourcesConfig = createSourcesConfigStore(
+    path.join(resolveDshHome(ctx), 'config', FLOWBOARD_DIR),
+  )
+
+  // ⑩ The scheduler. It owns the timing of the polling and the watching
+  // sources; the events it produces travel the same pipeline as the
+  // loopback ingress, so a polled event opens a flow exactly like a
+  // webhook event does.
+  //
+  // The scheduler reads the definitions from the file, so a change the
+  // panel made is picked up by `refresh()` — no restart, no reload.
+  const scheduler = createScheduler({
+    ctx,
+    store,
+    audit,
+    sourcesConfig,
+    executor,
+    deps: { logger },
+  })
+
+  /**
+   * Tell the scheduler that the definitions changed.
+   *
+   * A refresh that fails is reported and swallowed: the file is already
+   * written, and the next refresh picks the change up anyway.
+   *
+   * @returns {Promise<void>} resolves once the scheduler reconciled
+   */
+  async function refreshScheduler() {
+    try {
+      await scheduler.refresh()
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      logger.warn(`the scheduler could not reload the sources: ${detail}`)
+    }
+  }
+
+  /**
+   * The store the routes write to.
+   *
+   * It is the same store, wrapped: every write tells the scheduler to
+   * reconcile. The wrapper is the *only* thing that knows about the
+   * scheduler here — the route layer keeps writing a plain store, and
+   * the scheduler keeps reading a plain store, so neither depends on the
+   * other.
+   *
+   * @param {object} config - the configuration to write
+   * @returns {Promise<void>} resolves once the file holds the new content
+   */
+  const notifyingSourcesConfig = {
+    configDir: sourcesConfig.configDir,
+    file: sourcesConfig.file,
+    load: () => sourcesConfig.load(),
+    async save(config) {
+      await sourcesConfig.save(config)
+      await refreshScheduler()
+    },
+    async update(mutate) {
+      const stored = await sourcesConfig.update(mutate)
+      await refreshScheduler()
+      return stored
+    },
+  }
+  ctx.effect(
+    () => {
+      void scheduler.start().catch((error) => {
+        const detail = error instanceof Error ? error.message : String(error)
+        logger.warn(`the scheduler could not be started: ${detail}`)
+      })
+      return () => scheduler.close()
+    },
+    'flowboard: scheduler',
+  )
+
+  // ⑪ The panel API and the loopback ingress. The route layer registers
   // itself on the web server when there is one.
+  //
+  // The source-management endpoints write the definitions file; the
+  // scheduler is told afterwards, so the running build agrees with the
+  // file without a restart.
   const routes = createRoutes({
     ctx,
     webServer: ctx.webServer,
@@ -389,10 +479,13 @@ export function apply(ctx, config) {
     executor,
     ingestToken,
     logger,
+    sourcesConfig: notifyingSourcesConfig,
+    probeHttpPoll,
+    probeFsWatch,
   })
   ctx.effect(() => () => routes.dispose(), 'flowboard: routes')
 
-  // ⑩ The session binding. Two facts bind a run token to its session:
+  // ⑫ The session binding. Two facts bind a run token to its session:
   //
   //  - the **title**: the step's title is `[flow] <subject> · <step> ·
   //    <runToken>`, and the token belongs to exactly one run, so a session
@@ -443,7 +536,7 @@ export function apply(ctx, config) {
     { global: true },
   )
 
-  // ⑪ The timeout sweep. A step that overruns its timeout waits for a human;
+  // ⑬ The timeout sweep. A step that overruns its timeout waits for a human;
   // it is never re-run automatically.
   const sweep = () => {
     void (async () => {
@@ -460,7 +553,7 @@ export function apply(ctx, config) {
     return () => clearInterval(timer)
   }, 'flowboard: timeout sweep')
 
-  // ⑫ The ledger is flushed when the plugin unloads, so a shutdown never
+  // ⑭ The ledger is flushed when the plugin unloads, so a shutdown never
   // loses a receipt that was already filed.
   ctx.effect(
     () =>

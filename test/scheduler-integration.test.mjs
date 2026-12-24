@@ -1,0 +1,447 @@
+/**
+ * dsh-flowboard — the host assembly, end to end (P2-4).
+ *
+ * Zero dependencies, `node:test` only.
+ *
+ * Run with:
+ *
+ * ```sh
+ * node --test test/scheduler-integration.test.mjs
+ * ```
+ *
+ * The unit tests of the scheduler drive it through its own API. This
+ * file drives it through the **assembly**: the real `apply()` from
+ * `index.js`, the real store, the real audit trail, the real executor,
+ * the real route layer and the real source-configuration store.
+ *
+ * The host is a fake, and so is the clock and the `fetch` — but every
+ * layer between them is the real one. The claim under test is the one
+ * that matters to an operator: a polled event reaches the executor
+ * through the same pipeline a webhook event takes, and the audit trail
+ * says so.
+ *
+ * @module dsh-flowboard/test/scheduler-integration
+ */
+
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import { mock } from 'node:test'
+import os from 'node:os'
+import path from 'node:path'
+import { Readable } from 'node:stream'
+import { setTimeout as realSleep } from 'node:timers/promises'
+import test from 'node:test'
+
+import { apply } from '../index.js'
+
+/* -------------------------------------------------------------------------- *
+ * Fixtures
+ * -------------------------------------------------------------------------- */
+
+/**
+ * Enable the mocked timers for one test.
+ *
+ * @param {import('node:test').TestContext} t - the test context
+ * @returns {void}
+ */
+function useMockTimers(t) {
+  mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'] })
+  t.after(() => mock.timers.reset())
+}
+
+/**
+ * Let the real work settle.
+ *
+ * The mocked clock freezes the timers, but the plugin's own work — the
+ * ledger write, the audit append, the dispatch — is real I/O. A real
+ * sleep lets the event loop reach the I/O phase, which a turn of the
+ * microtask queue alone does not.
+ *
+ * @param {number} [ms] - how long to wait
+ * @returns {Promise<void>} resolves when the wait is over
+ */
+async function settle(ms = 50) {
+  await realSleep(ms)
+}
+
+/**
+ * A fake host context.
+ *
+ * It offers the three services the plugin injects and the `ctx.effect`
+ * that owns a scope, exactly like the cordis fiber does.
+ *
+ * @param {object} options - the options
+ * @param {object[]} options.deliveries - the deliveries the runtime records
+ * @returns {object} the context
+ */
+function createHost(options = {}) {
+  const deliveries = options.deliveries ?? []
+  const effects = []
+  const listeners = new Map()
+
+  const ctx = {
+    webhookRuntime: {
+      deliveries,
+      register(rule) {
+        ctx.webhookRuntime.rule = rule
+        return () => {}
+      },
+      dispatch(delivery) {
+        deliveries.push(delivery)
+        return { ok: true }
+      },    },
+    webServer: {
+      register(route) {
+        ctx.webServer.routes.push(route)
+        return () => {}
+      },
+      routes: [],
+    },
+    connection: {
+      requestRejection: () => null,
+      admit: () => ({ peer: { id: 'peer-1' } }),
+    },
+    connection: {
+      requestRejection: () => null,
+      admit: () => ({ peer: { id: 'peer-1' } }),
+    },
+    tools: {
+      register(tool) {
+        ctx.tools.tools.push(tool)
+        return () => {}
+      },
+      tools: [],
+    },
+    logger: { warn: () => {} },
+    effect(execute, label) {
+      const dispose = execute()
+      const wrapped = () => {
+        if (typeof dispose === 'function') dispose()
+      }
+      effects.push({ label, wrapped })
+      return wrapped
+    },
+    on(event, listener) {
+      const existing = listeners.get(event)
+      if (existing === undefined) listeners.set(event, [listener])
+      else existing.push(listener)
+      return () => {}
+    },
+  }
+
+  return { ctx, deliveries, effects }
+}
+
+/**
+ * A fake `fetch` that answers with a fixed document.
+ *
+ * @param {object} document - the body
+ * @returns {{ impl: Function, calls: string[] }} the fake
+ */
+function createFetch(document) {
+  const calls = []
+  const impl = async (url) => {
+    calls.push(url)
+    const text = JSON.stringify(document)
+    return {
+      status: 200,
+      headers: {
+        get: (name) => (name.toLowerCase() === 'content-type' ? 'application/json' : undefined),
+      },
+      async text() {
+        return text
+      },
+    }
+  }
+  return { impl, calls }
+}
+
+/**
+ * Write a sources configuration into an isolated home.
+ *
+ * @param {string} home - the Harness home
+ * @param {object[]} sources - the sources
+ * @returns {void}
+ */
+function writeSourcesConfig(home, sources) {
+  const dir = path.join(home, 'config', 'flowboard')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(
+    path.join(dir, 'sources.json'),
+    `${JSON.stringify({ version: 1, sources }, null, 2)}\n`,
+    'utf8',
+  )
+}
+
+/**
+ * Read every audit record of the isolated home.
+ *
+ * @param {string} home - the Harness home
+ * @returns {object[]} the records
+ */
+function readAudit(home) {
+  const file = path.join(home, 'state', 'flowboard', 'audit.jsonl')
+  if (!fs.existsSync(file)) return []
+  return fs
+    .readFileSync(file, 'utf8')
+    .split('\n')
+    .filter((line) => line.trim() !== '')
+    .map((line) => JSON.parse(line))
+}
+
+/**
+ * A fake inbound request.
+ *
+ * @param {string} method - the HTTP method
+ * @param {string} url - the request URL
+ * @param {object} [options] - the options
+ * @param {object} [options.body] - the JSON body
+ * @param {object} [options.headers] - extra headers
+ * @returns {object} the request
+ */
+function fakeRequest(method, url, options = {}) {
+  const headers = { host: '127.0.0.1', ...(options.headers ?? {}) }
+  const text = options.body === undefined ? '' : JSON.stringify(options.body)
+  const stream = Readable.from(text === '' ? [] : [Buffer.from(text, 'utf8')])
+  return Object.assign(stream, {
+    method,
+    url,
+    headers,
+    socket: { remoteAddress: '127.0.0.1', destroyed: false },
+  })
+}
+
+/**
+ * A fake outbound response that captures the answer.
+ *
+ * @returns {object} the fake response
+ */
+function fakeResponse() {
+  return {
+    status: 0,
+    headers: {},
+    body: '',
+    headersSent: false,
+    destroyed: false,
+    setHeader(name, value) {
+      this.headers[name.toLowerCase()] = value
+    },
+    writeHead(status, headers) {
+      this.status = status
+      this.headersSent = true
+      for (const [name, value] of Object.entries(headers ?? {})) {
+        this.headers[name.toLowerCase()] = value
+      }
+    },
+    end(body) {
+      if (body !== undefined) this.body = body
+      this.headersSent = true
+    },
+    json() {
+      return JSON.parse(this.body)
+    },
+  }
+}
+
+/**
+ * A polling source definition the configuration store accepts.
+ *
+ * @param {object} [overrides] - fields to override
+ * @returns {object} the definition
+ */
+function pollSource(overrides = {}) {
+  return {
+    id: 'poll-1',
+    kind: 'http-poll',
+    label: 'Build server',
+    enabled: true,
+    url: 'https://example.test/api/items',
+    method: 'GET',
+    intervalMs: 5000,
+    timeoutMs: 10000,
+    path: '$.data.items',
+    subjectKind: 'issue',
+    subjectIdPath: '$.id',
+    workspacePath: '/tmp/flowboard-workspace',
+    workflow: 'review-loop',
+    ...overrides,
+  }
+}
+
+/**
+ * Run the whole plugin in an isolated Harness home.
+ *
+ * @param {object} options - the options
+ * @param {object[]} [options.sources] - the source definitions
+ * @param {object} [options.fetchImpl] - the fake `fetch`
+ * @returns {{ home: string, deliveries: object[], effects: object[], cleanup: () => void }} the fixture
+ */
+function createAssembly(options = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'flowboard-assembly-'))
+  const { ctx, deliveries, effects } = createHost()
+
+  // The plugin resolves the Harness home through the runtime service, so
+  // the fake context hands it the isolated one.
+  ctx.get = (name) => (name === 'dshHomePath' ? () => home : undefined)
+
+  const previousHome = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  try {
+    apply(ctx, {})
+  } finally {
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+  }
+
+  return {
+    home,
+    deliveries,
+    effects,
+    cleanup() {
+      for (const effect of effects.splice(0)) effect.wrapped()
+      fs.rmSync(home, { recursive: true, force: true })
+    },
+  }
+}
+
+/* -------------------------------------------------------------------------- *
+ * The tests
+ * -------------------------------------------------------------------------- */
+
+test('a polled event opens a flow through the assembly', async (t) => {
+  useMockTimers(t)
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'flowboard-assembly-'))
+  writeSourcesConfig(home, [pollSource()])
+
+  const { ctx, deliveries, effects } = createHost()
+  ctx.get = (name) => (name === 'dshHomePath' ? () => home : undefined)
+
+  const fetch = createFetch({ data: { items: [{ id: 'T-1', title: 'a build failed' }] } })
+  const previousFetch = globalThis.fetch
+  globalThis.fetch = fetch.impl
+  try {
+    apply(ctx, {})
+
+    // The scheduler's effect is registered.
+    assert.ok(
+      effects.some((effect) => /scheduler/.test(effect.label)),
+      'the scheduler owns an effect',
+    )
+
+    // The first tick waits a full interval.
+    await settle()
+    assert.equal(fetch.calls.length, 0, 'the start does not call the endpoint')
+
+    mock.timers.tick(5000)
+    await settle()
+
+    assert.equal(fetch.calls.length, 1, 'the source is polled once the interval is over')
+
+    // The event reached the executor: a delivery was dispatched.
+    assert.equal(deliveries.length, 1, 'the event opened a native session')
+    assert.equal(deliveries[0].source, 'poll-1', 'the delivery names the source')
+    assert.equal(deliveries[0].kind, 'dsh-flowboard', 'the delivery carries the plugin kind')
+    // The session request carries the subject in its title, the way the
+    // title-based binding expects it.
+    assert.match(deliveries[0].event.title, /^\[flow\] T-1 · review · /)
+
+    // The audit trail says the event was received — by the executor, not
+    // by the scheduler.
+    const records = readAudit(home)
+    const received = records.filter((record) => record.event === 'event.received')
+    assert.equal(received.length, 1, 'the trail holds one received record')
+    assert.equal(received[0].source, 'poll-1')
+    assert.equal(received[0].subject.id, 'T-1')
+
+    // The scheduler never wrote that record itself: it wrote none.
+    const schedulerRecords = records.filter((record) => record.event === 'source.error')
+    assert.equal(schedulerRecords.length, 0, 'a healthy source writes no error')
+  } finally {
+    globalThis.fetch = previousFetch
+    for (const effect of effects.splice(0)) effect.wrapped()
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('the assembly keeps the five injected services', async () => {
+  const module = await import('../index.js')
+  assert.deepEqual(module.inject, [
+    'webhookRuntime',
+    'webServer',
+    'connection',
+    'connection.authentication',
+    'tools',
+  ])
+})
+
+test('a source the panel disables stops being polled', async (t) => {
+  useMockTimers(t)
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'flowboard-assembly-'))
+  writeSourcesConfig(home, [pollSource()])
+
+  const { ctx, effects } = createHost()
+  ctx.get = (name) => (name === 'dshHomePath' ? () => home : undefined)
+
+  const fetch = createFetch({ data: { items: [{ id: 'T-1' }] } })
+  const previousFetch = globalThis.fetch
+  globalThis.fetch = fetch.impl
+  try {
+    apply(ctx, {})
+
+    // The scheduler reads the definitions file asynchronously; the clock
+    // only starts moving once it has.
+    await settle()
+
+    mock.timers.tick(5000)
+    await settle()
+    assert.equal(fetch.calls.length, 1, 'the source is polled')
+
+    // The panel disables the source. The request goes through the real
+    // route layer, so the write *and* the refresh that follows it are
+    // the ones an operator triggers.
+    const api = ctx.webServer.routes.find((route) => route.path === '/flowboard/api')
+    assert.ok(api, 'the panel API is registered')
+    await api.handler(
+      fakeRequest('POST', '/flowboard/api/sources/poll-1/toggle', {
+        body: { enabled: false },
+      }),
+      fakeResponse(),
+    )
+    await settle()
+
+    mock.timers.tick(60000)
+    await settle()
+
+    assert.equal(fetch.calls.length, 1, 'the disabled source is never polled again')
+  } finally {
+    globalThis.fetch = previousFetch
+    for (const effect of effects.splice(0)) effect.wrapped()
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('the assembly creates the ledger and the trail under the isolated home', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'flowboard-assembly-'))
+  const { ctx, effects } = createHost()
+  ctx.get = (name) => (name === 'dshHomePath' ? () => home : undefined)
+  try {
+    apply(ctx, {})
+
+    assert.ok(
+      fs.existsSync(path.join(home, 'data', 'flowboard', 'state.json')),
+      'the ledger is under the data category',
+    )
+    assert.ok(
+      fs.existsSync(path.join(home, 'state', 'flowboard', 'audit.jsonl')),
+      'the trail is under the state category',
+    )
+    assert.equal(
+      fs.existsSync(path.join(home, 'config', 'flowboard', 'user-flows')),
+      false,
+      'nothing is written under the user flow overrides',
+    )
+  } finally {
+    for (const effect of effects.splice(0)) effect.wrapped()
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
