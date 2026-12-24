@@ -64,6 +64,15 @@ test('parseRunToken finds the token in a user prompt', () => {
   assert.equal(parseRunToken([message('user', PROMPT)]), TOKEN)
 })
 
+test('parseRunToken accepts the token format the store mints', () => {
+  // `newRunToken()` in the store produces `fb-` plus 16 hex characters.
+  const minted = 'fb-1a2b3c4d5e6f7081'
+  assert.equal(
+    parseRunToken([message('user', `flowboard-run: ${minted}`)]),
+    minted,
+  )
+})
+
 test('parseRunToken returns null when no marker is present', () => {
   assert.equal(parseRunToken([message('user', 'just do the work')]), null)
 })
@@ -343,6 +352,52 @@ test('the tool refuses to run without a session', async () => {
   const result = await tool.execute({ verdict: 'passed', summary: 'ok' }, execution(undefined, []))
   assert.equal(result.ok, false)
   assert.equal(result.code, RECEIPT_CODES.UNBOUND_SESSION)
+})
+
+test('every tool result survives a lossless JSON round trip', async () => {
+  // The host snapshots a tool result as lossless JSON: a single `undefined`
+  // property makes the whole snapshot fail and the call errors out. A live
+  // probe on DSH 0.3.0-rc.2 caught exactly that on the success path, so the
+  // contract is locked here.
+  const pendingRuns = { [TOKEN]: { flowId: 'flow-1', step: 'review', round: 1 } }
+  const receipts = {}
+  const tool = createReportTool({
+    getPendingRuns: () => pendingRuns,
+    getReceipts: () => receipts,
+  })
+
+  const passed = await tool.execute(
+    { verdict: 'passed', summary: 'ok' },
+    execution('session-a', [message('user', PROMPT)]),
+  )
+  assert.equal(passed.ok, true)
+  assert.equal(JSON.stringify(passed), JSON.stringify(JSON.parse(JSON.stringify(passed))))
+  assert.deepEqual(Object.values(passed).filter((v) => v === undefined), [])
+
+  const failed = await tool.execute(
+    { verdict: 'failed', summary: 'boom' },
+    execution('session-b', [message('user', `flowboard-run: ${'fb-1111111111111111'}`)]),
+  )
+  assert.equal(failed.ok, false)
+  assert.deepEqual(Object.values(failed).filter((v) => v === undefined), [])
+})
+
+test('the recorded receipt carries no undefined field', async () => {
+  const pendingRuns = { [TOKEN]: { flowId: 'flow-1', step: 'review', round: 1 } }
+  const receipts = {}
+  const tool = createReportTool({
+    getPendingRuns: () => pendingRuns,
+    getReceipts: () => receipts,
+  })
+  await tool.execute(
+    { verdict: 'passed', summary: 'ok' },
+    execution('session-a', [message('user', PROMPT)]),
+  )
+  assert.deepEqual(
+    Object.values(pendingRuns[TOKEN].receipt).filter((v) => v === undefined),
+    [],
+  )
+  assert.deepEqual(Object.values(receipts[TOKEN]).filter((v) => v === undefined), [])
 })
 
 // ─── early binding ───────────────────────────────────────────────────────────

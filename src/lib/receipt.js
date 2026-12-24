@@ -317,17 +317,12 @@ export function createReportTool(deps) {
           `run token "${token}" was already claimed by another session.`,
         )
       }
-      if (claimedBy === sessionId && pending.receipt !== undefined) {
-        return reject(
-          RECEIPT_CODES.RUN_CLAIMED,
-          `run token "${token}" already recorded its receipt.`,
-        )
-      }
-      if (
-        receipts !== null &&
-        typeof receipts === 'object' &&
-        receipts[token] !== undefined
-      ) {
+      const alreadyRecorded =
+        pending.receipt !== undefined ||
+        (receipts !== null &&
+          typeof receipts === 'object' &&
+          receipts[token] !== undefined)
+      if (alreadyRecorded) {
         return reject(
           RECEIPT_CODES.RUN_CLAIMED,
           `run token "${token}" already recorded its receipt.`,
@@ -355,14 +350,20 @@ export function createReportTool(deps) {
         })
       }
 
-      return {
+      // The host snapshots a tool result as lossless JSON, and an `undefined`
+      // property makes the whole snapshot fail. Only the fields that exist are
+      // therefore returned.
+      const result = {
         ok: true,
         flowId,
         step,
         round,
         verdict: validation.receipt.verdict,
-        failure_kind: validation.receipt.failure_kind,
       }
+      if (validation.receipt.failure_kind !== undefined) {
+        result.failure_kind = validation.receipt.failure_kind
+      }
+      return result
     },
   }
 }
