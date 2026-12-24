@@ -56,11 +56,97 @@ curl -X POST http://127.0.0.1:<port>/flowboard/ingest \
 `ingestToken` 在插件配置的 `ingestToken` 字段或 `FLOWBOARD_INGEST_TOKEN` 环境变量中设置；
 未配置时运行时随机生成（不落盘、不进日志）。本机回环 socket + token 双栅栏。
 
+## 来源配置
+
+内置两个通用来源（`manual` 面板手动触发、`loopback-webhook` 本机回环 ingress）之外，
+可以自己加两类通用来源：`http-poll`（定时拉一个 JSON 接口）和 `fs-watch`（盯一个本地目录）。
+
+来源定义写在 `$DSH_HOME/config/flowboard/sources.json`，也可以直接在面板
+「来源」Tab 里新建 / 编辑 / 删除 / 只读测试。下面是两份完整的定义示例
+（字段就是各适配器导出的封闭字段表全集）：
+
+```json
+{
+  "version": 1,
+  "sources": [
+    {
+      "id": "src-http-demo",
+      "kind": "http-poll",
+      "label": "HTTP polling demo",
+      "enabled": true,
+      "url": "https://example.com/api/events",
+      "method": "POST",
+      "headers": { "accept": "application/json" },
+      "body": { "page": 1 },
+      "tokenEnv": "EXAMPLE_HTTP_TOKEN",
+      "tokenHeader": { "name": "authorization", "env": "EXAMPLE_HTTP_TOKEN" },
+      "intervalMs": 60000,
+      "timeoutMs": 10000,
+      "maxBackoffMs": 300000,
+      "path": "$.data.items",
+      "condition": { "path": "$.state", "op": "changed" },
+      "subjectKind": "ticket",
+      "subjectIdPath": "$.id",
+      "titlePath": "$.title",
+      "dedupeKeyPath": "$.id",
+      "promptTemplate": "Ticket {{id}} is {{state}}. Check it and report.",
+      "workspacePath": "/path/to/workspace",
+      "agentPreset": "standard",
+      "permissionPreset": "read-only",
+      "workflow": "review-loop",
+      "model": { "provider": "deepseek-official", "model": "deepseek-chat" }
+    },
+    {
+      "id": "src-fs-demo",
+      "kind": "fs-watch",
+      "label": "Watched directory demo",
+      "enabled": true,
+      "watch": "/path/to/watched/dir",
+      "filter": ["**/*.md", "!**/node_modules/**"],
+      "debounceMs": 2000,
+      "maxWaitMs": 30000,
+      "maxPending": 1000,
+      "allowBroadWatch": false,
+      "subjectKind": "file",
+      "titleTemplate": "Changed: {{path}}",
+      "promptTemplate": "Files changed under {{watch}}: {{paths}}. Read them and report.",
+      "workspacePath": "/path/to/workspace",
+      "agentPreset": "standard",
+      "permissionPreset": "read-only",
+      "workflow": "review-loop"
+    }
+  ]
+}
+```
+
+几条必须知道的约束：
+
+- **路径要换成你自己的绝对路径。** 上面 `workspacePath` / `watch` 里的
+  `/path/to/...` 是占位符，不是能直接用的值：`watch` 必须指向一个**存在的**目录，
+  否则这个来源会被禁用。
+- **凭据只写变量名。** `tokenEnv` / `tokenHeader.env` 写的是**环境变量的名字**，
+  不是值。凭据形状的字段里出现字面量会被直接拒绝（`token` / `secret` / `password` /
+  `apiKey` / `authorization`）。值在请求时才从环境读，不进文件、不进响应、不进日志。
+- **字段表是封闭的。** 上面两个 kind 的字段集分别由适配器导出
+  （`HTTP_POLL_DEFINITION_FIELDS` 25 个、`FS_WATCH_DEFINITION_FIELDS` 17 个），
+  表外的字段是错误，来源会被禁用并在面板上说明原因。
+- **点路径只有一种形状。** `$.a.b[0].c`：没有通配、没有递归下降、没有过滤表达式，
+  零第三方依赖。`path` 默认 `$.data.items`。
+- **`changed` 第一次只建基线**，不产出事件；基线存在 `state.json` 里，重启不会
+  把旧条目重报一遍。
+- **只发到精确 origin。** 请求不会跟随重定向，凭据只发给 `url` 的那个 origin。
+- **定义坏了只坏那一个来源。** 其余来源照常工作，面板会显示错在哪。
+
+详见 [ADR 0005](docs/adr/0005-detection-sources.md)。
+
 ## 架构与文档
 
 - [ADR 0001](docs/adr/0001-no-llm-orchestrator.md) — 为什么不设 LLM 编排智能体
 - [ADR 0002](docs/adr/0002-deterministic-flow-spec.md) — 固定工作流的封闭跳转表与失败归因词表
 - [ADR 0003](docs/adr/0003-native-dsh-sessions.md) — 原生会话、结构化回执与令牌绑定
+- [ADR 0004](docs/adr/0004-receipt-token-binding.md) — 回执用运行令牌自证身份
+- [ADR 0005](docs/adr/0005-detection-sources.md) — 检测来源的抽象与两个通用来源
+- [ADR 0006](docs/adr/0006-retry-semantics.md) — 重试的语义
 - [CONTEXT.md](docs/CONTEXT.md) — 术语表
 - [技术札记](docs/TECH-NOTES.md) — 在真实宿主上实测出的契约与可复制命令
 
@@ -78,6 +164,9 @@ curl -X POST http://127.0.0.1:<port>/flowboard/ingest \
 | 事件里带了 `model`，但**会话仍用默认模型** | `model` 没进事件契约，执行器也没转发到 `WebhookSessionRequest` | 事件契约加可选 `model`；步骤级 model 优先于事件级 |
 | 步骤跑完了却**没有回执**，流程一直挂在 `running` | 漏交回执原先不可达：没有 `turn/end` 判定 | 监听 `turn/end`（只认 `completed`/`error`/`max-tokens`）→ `report_missing` → 转人工 |
 | 流程 `waiting_human`，但**面板看不到要人处理什么** | 账本里没有 Delivery 通道 | 账本增 `deliveries`，新增 `GET /flowboard/api/deliveries`，面板「运行中」Tab 显示摘要 |
+| 新建来源报**「必须只引用环境变量」**，来源被禁用 | 凭据形状的字段（`token` / `secret` / `password` / `apiKey` / `authorization`）里写了字面量 | 改成 `tokenEnv: "NAME"` 或 `tokenHeader: { "name": "…", "env": "NAME" }`，只写变量名 |
+| `http-poll` 源**一直 401**，面板显示 `http_status` | 凭据的环境变量没设、设了空值，或它不在请求头里 | 检查变量是否已导出；需要自定义头就写 `tokenHeader: { "name": "x-…-token", "env": "NAME" }`；注意请求只发到 `url` 的精确 origin |
+| `fs-watch` 源**不触发**，面板显示 `degraded` 或一直没事件 | 目录不存在或被拒绝（`/` 与家目录根需 `allowBroadWatch: true`）、filter 没匹配上、或改动都落在同一个防抖窗口里被合并了 | 面板「测试」按钮只读探针会报出原因；确认 `watch` 指向存在的绝对路径、`filter` 用的是 `**/*.md` 这类 glob；`debounceMs` / `maxWaitMs` 决定一次改动多久后才算一个事件 |
 
 ## 零内网声明
 
