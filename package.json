@@ -37,8 +37,8 @@
     "LICENSE"
   ],
   "engines": {
-    "node": ">=20",
-    "dsh": ">=0.3.0-rc.2"
+    "node": "^22.19.0 || >=24.0.0",
+    "dsh": "^0.3.0-rc.2"
   },
   "dsh": {
     "bundle": {
@@ -48,8 +48,14 @@
       "platform": "web",
       "immediately": true,
       "inject": [
-        "@deepseek-ai/dsh-client-ui-slots"
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-locale"
       ]
+    },
+    "compatibility": {
+      "dshReleases": {
+        "0.3.0-rc.2+": "compatible"
+      }
     }
   }
 }
