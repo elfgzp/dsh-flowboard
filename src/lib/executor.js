@@ -93,6 +93,7 @@ export const AUDIT_EVENTS = Object.freeze([
   'flow.advanced',
   'flow.done',
   'flow.waiting_human',
+  'flow.retried',
   'flow.abandoned',
   'event.ignored',
 ])
@@ -112,6 +113,28 @@ export const ERROR_CAUSES = Object.freeze([
   'source_error',
   'max_runs_exhausted',
 ])
+
+/**
+ * The closed set of retry refusals.
+ *
+ * A retry is refused with one of these codes, and the route layer maps them
+ * onto their HTTP status: `unknown_flow` is a 404, the two refusals of a
+ * flow that may not be retried right now are a 409, and `retry_failed`
+ * means the retry was accepted but the step could not be started.
+ */
+export const RETRY_CODES = Object.freeze({
+  /** The flow is running, or a retry of it is already in flight. */
+  FLOW_BUSY: 'flow_busy',
+  /** The flow is finished, abandoned, or its step cannot run again. */
+  FLOW_NOT_RETRYABLE: 'flow_not_retryable',
+  /** No flow carries this id. */
+  UNKNOWN_FLOW: 'unknown_flow',
+  /** The retry was accepted but the step could not be started. */
+  RETRY_FAILED: 'retry_failed',
+})
+
+/** The value written into a Delivery's `closedBy` when a retry closes it. */
+export const DELIVERY_CLOSED_BY_RETRY = 'retry'
 
 /** The closed set of flow statuses. */
 export const FLOW_STATUSES = Object.freeze(['running', 'waiting_human', 'done', 'abandoned'])
@@ -368,6 +391,7 @@ export function translateReceipt(raw) {
  *   flushReceipts: () => Promise<void>,
  *   checkTimeouts: () => Promise<{ timedOut: object[] }>,
  *   abandonFlow: (flowId: string, options?: { reason?: string }) => Promise<{ ok: boolean, reason?: string }>,
+ *   retryFlow: (flowId: string, options?: { reason?: string }) => Promise<{ ok: boolean, code?: string, flowId?: string, step?: string, round?: number, runToken?: string, sessionId?: string | null, detail?: string }>,
  *   getFlows: () => Map<string, object>,
  *   getFlowRecords: () => object[],
  * }} the executor
@@ -401,6 +425,17 @@ export function createExecutor(deps = {}) {
    * @type {Promise<unknown>}
    */
   let receiptChain = Promise.resolve()
+
+  /**
+   * The flows whose retry is in flight right now.
+   *
+   * One retry at a time per flow: the second click must find the flow
+   * running again, and two retries that arrive at the same moment must not
+   * both open a session.
+   *
+   * @type {Set<string>}
+   */
+  const retryingFlows = new Set()
 
   /**
    * Track one in-flight receipt application.
@@ -548,6 +583,10 @@ export function createExecutor(deps = {}) {
         // answered it yet.
         existing.readAt = null
         existing.closedAt = null
+        // A Delivery that a retry closed is opened again: the same question
+        // is asked a second time, so it is not a closed one any more.
+        existing.closedBy = null
+        existing.closedAtRound = null
         deliveries[key] = existing
         return
       }
@@ -1273,6 +1312,10 @@ export function createExecutor(deps = {}) {
       if (!isPlainObject(entry)) continue
       if (entry.receipt !== undefined || entry.timedOut === true) continue
       if (entry.failed === true) continue
+      // A superseded run belongs to an earlier round: the flow that runs it
+      // now has already moved on, and the sweep must not turn the new round
+      // back into a wait.
+      if (entry.superseded === true) continue
       const startedAt = typeof entry.startedAt === 'number' ? entry.startedAt : undefined
       const timeoutMs = typeof entry.timeoutMs === 'number' ? entry.timeoutMs : undefined
       if (startedAt === undefined || timeoutMs === undefined) continue
@@ -1359,6 +1402,294 @@ export function createExecutor(deps = {}) {
   }
 
   /* ---------------------------------------------------------------------- *
+   * retryFlow
+   * ---------------------------------------------------------------------- */
+
+  /**
+   * Close the Delivery of one subject and cause.
+   *
+   * A retry answers the question the Delivery asked: the Delivery is closed,
+   * but it stays in the ledger so the panel can still show what was asked
+   * and how often. The merge key is the subject and the cause, so only the
+   * Delivery that asked *this* question is closed.
+   *
+   * @param {object} options - what to close
+   * @param {string} options.flowId - the flow id
+   * @param {object} options.record - the flow record
+   * @param {string | null} [options.errorCause] - the cause the Delivery asked about
+   * @param {number} options.round - the round the retry opens
+   * @param {number} options.ts - the timestamp
+   * @returns {Promise<string | null>} the id of the Delivery that was closed, or null when there was none
+   */
+  async function closeDelivery(options) {
+    const { flowId, record, errorCause = null, round, ts } = options
+    const subjectId = readString(record?.subject?.id) ?? ''
+    const subjectKind = readString(record?.subject?.kind) ?? ''
+    const key = `${subjectKind}:${subjectId}:${errorCause ?? 'unknown'}`
+    /** @type {string | null} */
+    let closedId = null
+    await store.update((state) => {
+      const deliveries = isPlainObject(state.deliveries) ? state.deliveries : {}
+      const delivery = isPlainObject(deliveries[key]) ? deliveries[key] : undefined
+      if (delivery === undefined) return
+      delivery.closedAt = ts
+      delivery.closedBy = DELIVERY_CLOSED_BY_RETRY
+      delivery.closedAtRound = round
+      delivery.flowId = flowId
+      delivery.updatedAt = ts
+      closedId = readString(delivery.id) ?? key
+    })
+    return closedId
+  }
+
+  /**
+   * Whether one flow still has a live pending run.
+   *
+   * A live run is one that has neither reported, nor failed, nor been
+   * superseded, nor timed out: it is a step that may still come back with a
+   * receipt. A flow with a live run is busy and may not be retried.
+   *
+   * @param {string} flowId - the flow id
+   * @returns {boolean} true when the flow still has a live pending run
+   */
+  function hasLivePendingRun(flowId) {
+    const pending = isPlainObject(store.state?.pendingRuns) ? store.state.pendingRuns : {}
+    for (const entry of Object.values(pending)) {
+      if (!isPlainObject(entry)) continue
+      if (readString(entry.flowId) !== flowId) continue
+      if (entry.receipt !== undefined) continue
+      if (entry.failed === true) continue
+      if (entry.timedOut === true) continue
+      if (entry.superseded === true) continue
+      return true
+    }
+    return false
+  }
+
+  /**
+   * Retry the step a flow is waiting on.
+   *
+   * Only a flow that waits for a human may be retried, and only the step it
+   * stopped at is run again — the steps that already passed are not run a
+   * second time. The retry opens a **new round**: the round is the anchor of
+   * the step budget, so a new round gives the step a full budget again while
+   * the ledger of the earlier round stays readable.
+   *
+   * Three fences guard the retry:
+   *
+   *  1. The flow must be `waiting_human`. A running flow is busy, and a
+   *     finished or abandoned flow is not retryable.
+   *  2. The flow must have no live pending run. A step that may still report
+   *     is still busy.
+   *  3. One retry at a time per flow. A second click finds the flow running
+   *     again and is refused with `flow_busy`.
+   *
+   * The old pending run is marked `superseded` before the new one is
+   * dispatched: the timeout sweep skips a superseded run, so it can never
+   * turn the new round back into a wait. The old session is **not** closed —
+   * it is the evidence of what happened before.
+   *
+   * @param {string} flowId - the flow id
+   * @param {{ reason?: string }} [options] - why the flow is retried
+   * @returns {Promise<{
+   *   ok: boolean,
+   *   code?: string,
+   *   flowId?: string,
+   *   step?: string,
+   *   round?: number,
+   *   runToken?: string,
+   *   sessionId?: string | null,
+   *   detail?: string,
+   * }>} the outcome
+   */
+  async function retryFlow(flowId, options = {}) {
+    const id = readString(flowId)
+    if (id === undefined) {
+      return { ok: false, code: RETRY_CODES.UNKNOWN_FLOW, detail: 'the flow id is missing' }
+    }
+
+    // One retry at a time per flow. The guard is taken before the flow is
+    // read, so two retries that arrive at the same moment cannot both see
+    // the flow waiting: the second one is refused while the first is still
+    // in flight.
+    if (retryingFlows.has(id)) {
+      return {
+        ok: false,
+        code: RETRY_CODES.FLOW_BUSY,
+        flowId: id,
+        detail: `a retry of flow "${id}" is already in flight`,
+      }
+    }
+
+    const flow = flowRecord(id)
+    if (flow === undefined) {
+      return { ok: false, code: RETRY_CODES.UNKNOWN_FLOW, detail: `no flow carries the id "${id}"` }
+    }
+
+    const status = readString(flow.status)
+    if (status !== 'waiting_human') {
+      if (status === 'running') {
+        return {
+          ok: false,
+          code: RETRY_CODES.FLOW_BUSY,
+          flowId: id,
+          detail: `flow "${id}" is still running`,
+        }
+      }
+      return {
+        ok: false,
+        code: RETRY_CODES.FLOW_NOT_RETRYABLE,
+        flowId: id,
+        detail: `flow "${id}" is ${status ?? 'in an unknown state'} and cannot be retried`,
+      }
+    }
+
+    if (hasLivePendingRun(id)) {
+      return {
+        ok: false,
+        code: RETRY_CODES.FLOW_BUSY,
+        flowId: id,
+        detail: `flow "${id}" still has a live run`,
+      }
+    }
+
+    const spec = specs.get(flow.workflow)
+    if (!isPlainObject(spec)) {
+      return {
+        ok: false,
+        code: RETRY_CODES.FLOW_NOT_RETRYABLE,
+        flowId: id,
+        detail: `workflow "${flow.workflow}" is not loaded`,
+      }
+    }
+
+    // The retry runs the step the flow stopped at — and only that step.
+    const step = readString(flow.currentStep)
+    if (step === undefined) {
+      return {
+        ok: false,
+        code: RETRY_CODES.FLOW_NOT_RETRYABLE,
+        flowId: id,
+        detail: `flow "${id}" carries no current step`,
+      }
+    }
+
+    const previousErrorCause = readString(flow.errorCause) ?? null
+    const previousRound = typeof flow.round === 'number' ? flow.round : 1
+    const nextRound = previousRound + 1
+    const ts = now()
+
+    retryingFlows.add(id)
+    try {
+      return await runRetry({
+        id,
+        flow,
+        spec,
+        step,
+        previousErrorCause,
+        previousRound,
+        nextRound,
+        ts,
+        reason: options.reason ?? null,
+      })
+    } finally {
+      retryingFlows.delete(id)
+    }
+  }
+
+  /**
+   * Run one accepted retry.
+   *
+   * The caller has already taken the in-flight guard and checked every
+   * fence; this function owns the transaction itself.
+   *
+   * @param {object} options - the accepted retry
+   * @returns {Promise<object>} the outcome
+   */
+  async function runRetry(options) {
+    const { id, flow, spec, step, previousErrorCause, previousRound, nextRound, ts, reason } = options
+
+    // ① The old run is superseded, and the Delivery of this question is
+    //    closed. Both happen before the new run is dispatched, so a sweep
+    //    that runs in between never sees a live old run.
+    const previousDeliveryId = await closeDelivery({
+      flowId: id,
+      record: flow,
+      errorCause: previousErrorCause,
+      round: nextRound,
+      ts,
+    })
+
+    await store.update((state) => {
+      const pending = isPlainObject(state.pendingRuns) ? state.pendingRuns : {}
+      for (const entry of Object.values(pending)) {
+        if (!isPlainObject(entry)) continue
+        if (readString(entry.flowId) !== id) continue
+        entry.superseded = true
+        entry.supersededAt = ts
+        entry.supersededAtRound = nextRound
+      }
+      const record = isPlainObject(state.flows) ? state.flows[id] : undefined
+      if (isPlainObject(record)) {
+        // The new round gives the step a full budget again: the budget is
+        // anchored to the round, and the ledger of the earlier round stays.
+        record.round = nextRound
+        record.status = 'running'
+        record.errorCause = null
+        record.updatedAt = ts
+        record.waitingSince = null
+      }
+    })
+
+    // ② The audit line goes out before the step runs, so the trail records
+    //    the retry even when the dispatch fails.
+    await auditRecord(
+      {
+        event: 'flow.retried',
+        previousErrorCause,
+        previousDeliveryId,
+        previousRound,
+        reason,
+      },
+      {
+        flowId: id,
+        subject: flow.subject ?? null,
+        step,
+        round: nextRound,
+        errorCause: previousErrorCause,
+        detail: reason,
+      },
+    )
+
+    // ③ The step runs again, in the new round.
+    const outcome = await startStep({
+      flow: flowRecord(id) ?? flow,
+      spec,
+      stepName: step,
+      reason: 'retry',
+    })
+    if (!outcome.started) {
+      return {
+        ok: false,
+        code: RETRY_CODES.RETRY_FAILED,
+        flowId: id,
+        step,
+        round: nextRound,
+        detail: outcome.detail,
+      }
+    }
+
+    return {
+      ok: true,
+      flowId: id,
+      step: outcome.step,
+      round: nextRound,
+      runToken: outcome.runToken,
+      sessionId: null,
+    }
+  }
+
+  /* ---------------------------------------------------------------------- *
    * Session binding and the missing-receipt detection
    * ---------------------------------------------------------------------- */
 
@@ -1423,6 +1754,10 @@ export function createExecutor(deps = {}) {
       if (readString(entry.sessionId) !== owner) continue
       if (entry.receipt !== undefined) continue
       if (entry.failed === true) continue
+      // A superseded run belongs to an earlier round: its session may still
+      // end, but the flow has moved on and must not be turned back into a
+      // wait by it.
+      if (entry.superseded === true) continue
       const flowId = readString(entry.flowId)
       if (flowId === undefined) continue
       const flow = flowRecord(flowId)
@@ -1509,6 +1844,7 @@ export function createExecutor(deps = {}) {
     flushReceipts,
     checkTimeouts,
     abandonFlow,
+    retryFlow,
     bindFromTitle,
     detectMissingReceipt,
     getDeliveries,
