@@ -79,7 +79,7 @@
 ### 4. 插件对宿主服务的三处硬依赖
 
 插件要在宿主里跑起来，除了 `webhookRuntime` / `webServer` / `connection` / `tools`
-之外，还必须显式注入 `connection.authentication`。
+之外，还必须显式注入 `connection.authentication` 与 `credentials`。
 
 - 读法：宿主的 `connection.admit()` 内部读 `ctx['connection.authentication']`。
   Cordis 的服务解析是**按插件作用域**的：没有声明注入这个子服务的插件，
@@ -90,8 +90,10 @@
 - 含义：面板 API 的准入栅栏如果走 `connection.admit()`，缺这个注入就是必然 503，
   且失败发生在路由层、报错文案与根因相距很远。
 
-因此本插件的注入列表是五项：
-`['webhookRuntime', 'webServer', 'connection', 'connection.authentication', 'tools']`。
+因此本插件的注入列表是六项：
+`['webhookRuntime', 'webServer', 'connection', 'connection.authentication', 'credentials', 'tools']`。
+`credentials` 同时让 core 能向第三方来源适配器提供 `resolveCredential()` 回调，
+使适配器无需自己声明凭据注入即可读取命名凭据。
 
 ### 5. 会话绑定以标题里的 run token 为准
 

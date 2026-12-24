@@ -26,7 +26,7 @@ ctx.flowboardSources.onChange(listener)
 
 第三插件通过 `inject: ['flowboardSources']` 声明依赖，并在 `apply()` 中注册自己的 kind。注册项包含该 kind 的**封闭字段表、归一化器、派生字段、指纹、驱动、探针、面板字段描述、显示名与 id 前缀**。
 
-core 同时导出公开稳定面 `dsh-flowboard/sdk`：事件归一化、去重键、条件算子、退避、脱敏、点路径与注册表工具。适配器只依赖这个 SDK，不 import core 内部模块。
+core 通过 `ctx.flowboardSources.sdk` 注入公开 SDK：事件归一化、去重键、条件算子、退避、脱敏、点路径与注册表工具，`flowboardSources.resolveCredential(key)` 则代适配器读取命名凭据。适配器**不 import `dsh-flowboard/sdk`**，也不读 `ctx.credentials` / `ctx.root`（Cordis 会按 fiber 的 `inject` 拒绝），因此在 npm、git 和 `link:` 开发安装下都能工作，无需在插件目录另建 `dsh-flowboard` 链接。`dsh-flowboard/sdk` 仍作为公开导出保留给直接消费方。
 
 ### 2. 唯一真源的新表述
 
@@ -47,8 +47,7 @@ core 的所有 per-kind 分支（字段表、派生字段、归一化、调度�
 ## 代价
 
 - core 的注册表改造涉及多个模块的查表化，但语义与 P2 完全一致（加法式重构）。
-- `ctx.reflect.provide` 与 `dsh-flowboard/sdk` 成为跨插件契约，宿主升级时需要复核。
-- 第三方插件的 `link:` 开发安装需保证其自身 `node_modules` 能解析到 `dsh-flowboard`（正式 npm/git 安装由包管理器完成）。
+- `ctx.reflect.provide`、`ctx.flowboardSources.sdk` 与 `resolveCredential` 成为跨插件契约，宿主升级时需要复核。
 
 ## 备选方案
 

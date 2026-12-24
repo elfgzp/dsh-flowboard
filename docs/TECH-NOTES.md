@@ -97,6 +97,7 @@ curl -s -b "$HOME/c.txt" -X POST http://127.0.0.1:52121/api/session/list \
 | `webServer` | 承载面板 API 与本机回环 ingress |
 | `connection` | 面板的准入栅栏 |
 | `connection.authentication` | `connection.admit()` 内部读它。缺它 → `cannot get property "connection.authentication" without inject` → 面板 API 恒 503 |
+| `credentials` | 让 core 向第三方来源适配器提供 `resolveCredential()` 回调 |
 | `tools` | 承载 `flowboard_report` 工具 |
 
 `dsh-webhook` 包本身不声明 `dsh.bundle`，装进 profile 后只是一个普通依赖，
