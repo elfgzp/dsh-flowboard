@@ -655,7 +655,13 @@ export function createScheduler(deps = {}) {
     try {
       source =
         custom !== undefined && typeof custom.createPoller === 'function'
-          ? custom.createPoller(def, { fetchImpl: injected.fetchImpl, env, now })
+          ? custom.createPoller(def, {
+              fetchImpl: injected.fetchImpl,
+              env,
+              now,
+              ctx: ctx ?? undefined,
+              hostCtx: ctx ?? undefined,
+            })
           : createHttpPollSource(def, { fetchImpl: injected.fetchImpl, env, now })
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)

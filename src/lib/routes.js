@@ -1369,7 +1369,7 @@ export function createRoutes(deps = {}) {
       // The route layer measures the latency: a probe that answers its own
       // latency would be a number nobody can trust.
       const started = Date.now()
-      outcome = await probe({ ...source })
+      outcome = await probe({ ...source }, { ctx, hostCtx: ctx })
       latencyMs = Math.max(0, Date.now() - started)
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)

@@ -55,6 +55,7 @@ import { createScheduler } from './src/lib/scheduler.js'
 import { createDefaultSourceRegistry } from './src/lib/sources.js'
 import { createSourcesConfigStore } from './src/lib/sources-config.js'
 import { sourceKindRegistry } from './src/lib/source-kinds.js'
+import * as sdk from './src/lib/sdk.js'
 import { openStore } from './src/lib/store.js'
 
 /** Cordis function-plugin name. */
@@ -277,6 +278,7 @@ export function apply(ctx, config) {
   //     Registering a kind re-reads the sources file so definitions that
   //     were disabled while the kind was missing come back to life.
   const sourceKindsService = {
+    sdk,
     registerKind(spec) {
       const dispose = sourceKindRegistry.register(spec)
       void refreshScheduler()
