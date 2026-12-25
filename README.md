@@ -15,6 +15,11 @@ DetectionSource → 去重 / Subject 压缩 → FlowSpec 确定性状态机
 本插件依赖 `@deepseek-ai/dsh-webhook` 提供 `webhookRuntime`。后者**没有 `dsh.bundle` 字段**，
 所以必须按两步装并手动补一行 patch，否则插件会因缺注入而整只不激活：
 
+> **前置条件**：profile 还必须已挂 `@deepseek-ai/dsh-web-app`（或等价提供 `webServer` /
+> `connection` / `authentication` / `agentPresets` / `workspaceRegistry` 的 bundle 组合）；
+> 干净 profile 只写 `@deepseek-ai/dsh-base` 会 `did not activate` 且端口 `000`。
+> 完整 `package.json` 示例见 [使用说明 · 安装](docs/USER-GUIDE.md#1-安装)。
+
 ```sh
 # ① 安装本插件（自带 cordis.patch.yml，自动插入 flowboard 行）
 dsh plugin --profile web add dsh-flowboard
@@ -162,6 +167,7 @@ curl -X POST http://127.0.0.1:<port>/flowboard/ingest \
 - [ADR 0006](docs/adr/0006-retry-semantics.md) — 重试的语义
 - [ADR 0007](docs/adr/0007-source-kind-registry.md) — 来源类型注册表与公开 SDK
 - [CONTEXT.md](docs/CONTEXT.md) — 术语表
+- [使用说明](docs/USER-GUIDE.md) — 安装前置、面板截图导览、工作流选择与覆盖热重载、故障对照
 - [技术札记](docs/TECH-NOTES.md) — 在真实宿主上实测出的契约与可复制命令
 
 步骤提示词尾部会带 `flowboard-run: <token>`，智能体通过 `flowboard_report` 工具提交
