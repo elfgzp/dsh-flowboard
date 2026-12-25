@@ -99,6 +99,25 @@ export const MAX_EVENT_ITEMS = 50
 /** The largest number of character of one audit record field. */
 const MAX_AUDIT_FIELD = 500
 
+/** The largest number of lines of the model-facing success summary. */
+export const MAX_SUMMARY_LINES = 8
+
+/** The largest number of characters of the model-facing success summary. */
+export const MAX_SUMMARY_CHARS = 400
+
+/** The largest number of characters of one projected summary field. */
+const MAX_SUMMARY_FIELD = 96
+
+/**
+ * The actionable answer to a `create_source` whose definition has no id.
+ *
+ * The panel derives an id from the kind's `idPrefix` and a slug of the
+ * label. Core has no shared, server-side slug helper (the panel's
+ * `sourceIdOf` is a local client function), so the tool does **not** guess
+ * an id; generating one is deferred to a later phase.
+ */
+export const ID_HINT = '面板会按 idPrefix + 名称 slug 自动生成，详见面板顶部提示'
+
 /** Read actions: no fence beyond the envelope and the output bounds. */
 export const READ_ACTIONS = Object.freeze([
   'list_source_kinds',
@@ -187,7 +206,12 @@ export const CONFIG_OUTPUT_SCHEMA = {
  * Render the tool answer as the text the model sees.
  *
  * The render is a short account, never a dump: the host snapshots the full
- * result as JSON, so the model already has the structured answer.
+ * result as JSON, so the model already has the structured answer. The
+ * success text nevertheless carries a **bounded summary** of the answer's
+ * configuration facts, so "write once, verify once" closes inside the
+ * conversation (P8 O1). Only projected identifiers, counts and statuses
+ * are printed: never a credential, an env value, an entry's query or
+ * fragment, or the contents of `steps`.
  *
  * @param {unknown} _args - the tool arguments (unused)
  * @param {unknown} value - the tool result
@@ -196,12 +220,160 @@ export const CONFIG_OUTPUT_SCHEMA = {
 export function renderConfig(_args, value) {
   if (!isPlainObject(value)) return [{ type: 'text', text: 'Flowboard configuration unchanged.' }]
   if (value.ok !== true) {
-    const code = readString(value.error?.code) ?? 'flowboard/unknown'
-    const message = readString(value.error?.message) ?? ''
-    return [{ type: 'text', text: `Flowboard configuration rejected (${code}). ${message}` }]
+    const code = boundedToken(value.error?.code) ?? 'flowboard/unknown'
+    const message = boundedToken(value.error?.message) ?? ''
+    return [{
+      type: 'text',
+      text: `Flowboard configuration rejected (${code}). ${message}`.slice(0, MAX_SUMMARY_CHARS),
+    }]
   }
-  const action = readString(value.data?.action) ?? 'action'
-  return [{ type: 'text', text: `Flowboard configuration: ${action} succeeded.` }]
+  const data = isPlainObject(value.data) ? /** @type {Record<string, unknown>} */ (value.data) : {}
+  const action = boundedToken(data.action) ?? 'action'
+  // A write that saved but whose attached probe failed must not read as an
+  // unqualified success: say so on the first line, while keeping ok: true.
+  const code = probeFailedCode(probeOfData(data))
+  const headline = code !== undefined && !isProbeAction(action)
+    ? `Flowboard configuration: ${action} 已保存；探针失败 ${code}`
+    : `Flowboard configuration: ${action} succeeded.`
+  const text = [headline, ...summaryLinesOf(data)]
+    .slice(0, MAX_SUMMARY_LINES)
+    .join('\n')
+    .slice(0, MAX_SUMMARY_CHARS)
+  return [{ type: 'text', text }]
+}
+
+/**
+ * Whether an action is a probe-type action.
+ *
+ * The split is by name, so a future `test_*` / `probe*` action inherits
+ * the same envelope semantics without a hand-maintained list.
+ *
+ * @param {unknown} action - the action name
+ * @returns {boolean} true for a probe-type action
+ */
+export function isProbeAction(action) {
+  return typeof action === 'string' && (/^test_/.test(action) || /^probe/.test(action))
+}
+
+/**
+ * Project one scalar into a safe, single-line summary token.
+ *
+ * Query and fragment are stripped (`entry` in particular), control
+ * characters cannot open a new line, and the length is bounded.
+ *
+ * @param {unknown} value - the candidate
+ * @returns {string | undefined} the token, or undefined when there is none
+ */
+function boundedToken(value) {
+  const text = readString(value)
+  if (text === undefined) return undefined
+  const cut = text.search(/[?#]/)
+  return (cut === -1 ? text : text.slice(0, cut))
+    .replace(/[\r\n\t]+/g, ' ')
+    .slice(0, MAX_SUMMARY_FIELD)
+}
+
+/**
+ * The probe view of an answer, when it carries one.
+ *
+ * @param {object} data - the answer data
+ * @returns {object | undefined} the probe view
+ */
+function probeOfData(data) {
+  return isPlainObject(data.probe) ? data.probe : undefined
+}
+
+/**
+ * The error code of a failed probe view, or undefined when it passed.
+ *
+ * @param {object | undefined} probe - the probe view
+ * @returns {string | undefined} the code
+ */
+function probeFailedCode(probe) {
+  if (probe === undefined) return undefined
+  const error = isPlainObject(probe.error) ? probe.error : undefined
+  const code = boundedToken(error?.code)
+  if (probe.ok !== false && code === undefined) return undefined
+  return code ?? 'probe_failed'
+}
+
+/**
+ * The number of steps an answer reports, without reading their contents.
+ *
+ * @param {object} data - the answer data
+ * @returns {number | undefined} the count
+ */
+function stepCountOf(data) {
+  const source = isPlainObject(data.source) ? data.source : undefined
+  const definition = isPlainObject(source?.definition) ? source.definition : undefined
+  const steps = data.steps ?? definition?.steps
+  if (Array.isArray(steps)) return steps.length
+  if (isPlainObject(steps)) return Object.keys(steps).length
+  return undefined
+}
+
+/**
+ * The bounded, projected lines of the success summary.
+ *
+ * @param {object} data - the answer data
+ * @returns {string[]} the lines after the headline
+ */
+function summaryLinesOf(data) {
+  /** @type {string[]} */
+  const lines = []
+  /**
+   * @param {string} label - the field label
+   * @param {unknown} value - the field value
+   * @returns {void}
+   */
+  const push = (label, value) => {
+    const token = boundedToken(value)
+    if (token !== undefined && token !== '') lines.push(`${label}: ${token}`)
+  }
+  const source = isPlainObject(data.source) ? data.source : undefined
+  const probe = probeOfData(data)
+  push('id', data.id ?? source?.id ?? probe?.id)
+  push('kind', data.kind ?? source?.kind)
+  push('name', data.name)
+  push('entry', data.entry ?? source?.entry)
+  const steps = stepCountOf(data)
+  if (steps !== undefined) lines.push(`steps: ${steps}`)
+  if (probe !== undefined) {
+    const code = probeFailedCode(probe)
+    lines.push(code === undefined ? 'probe: ok' : `probe: failed (${code})`)
+  }
+  if (Array.isArray(data.items)) {
+    const total = typeof data.total === 'number' && Number.isFinite(data.total) ? data.total : data.items.length
+    lines.push(`items: ${data.items.length} of ${total}${data.truncated === true ? ' (truncated)' : ''}`)
+  }
+  return lines
+}
+
+/**
+ * Apply the probe/write envelope split to one answer (P8 O2).
+ *
+ * A probe-type action whose probe failed answers a failure envelope with the
+ * probe's own `error.code`, while keeping the whole `data` (including the
+ * unmodified `probe` view) as an added field. A write action's attached
+ * probe failure never changes `ok`: only the rendered text says so.
+ *
+ * @param {object} envelope - the answer produced by read/write
+ * @param {string} action - the action name
+ * @returns {object} the answer, with probe failures split by action kind
+ */
+function splitProbeEnvelope(envelope, action) {
+  if (!isProbeAction(action) || !isPlainObject(envelope) || envelope.ok !== true) return envelope
+  const data = isPlainObject(envelope.data) ? envelope.data : undefined
+  if (data === undefined) return envelope
+  const probe = probeOfData(data)
+  const code = probeFailedCode(probe)
+  if (code === undefined) return envelope
+  const error = isPlainObject(probe?.error) ? probe.error : undefined
+  const reason = readString(error?.message)
+  const message = reason === undefined
+    ? `the source probe failed (${code})`
+    : `the source probe failed (${code}): ${reason}`
+  return fail(code, message, { action, path: 'probe', data })
 }
 
 /**
@@ -837,6 +1009,12 @@ export function createConfigTool(deps = {}) {
       if (store === null) return fail(CONFIG_ERROR_CODES.NOT_IMPLEMENTED, 'the sources configuration is not available')
       const definition = isPlainObject(input.source) ? input.source : input.definition
       if (!isPlainObject(definition)) return fail(CONFIG_ERROR_CODES.INVALID_REQUEST, 'source is required and must be an object')
+      // ④ An id-less definition gets an actionable, structured answer: the
+      //    panel derives the id from the kind's idPrefix + a label slug.
+      //    Core has no shared slug helper, so the tool does not invent one.
+      if (readString(definition.id) === undefined) {
+        return fail(CONFIG_ERROR_CODES.INVALID_DEFINITION, `id must be a non-empty string; ${ID_HINT}`, { path: 'id' })
+      }
       // ③ The validator is the only gate: no literal credential is ever
       //    unwrapped or rewritten around it.
       const validated = validateSourceDef(definition, { mode: 'create' })
@@ -1080,10 +1258,11 @@ export function createConfigTool(deps = {}) {
         const envelope = READ_ACTIONS.includes(action)
           ? await read(action, input, execution)
           : await write(action, input, execution)
+        const split = splitProbeEnvelope(envelope, action)
         // The last fence: no value of a referenced credential can reach the
         // answer, whatever a probe or a validator error happened to quote.
         const values = secretValuesOf(deps, input)
-        return /** @type {object} */ (scrubSecretValues(envelope, values))
+        return /** @type {object} */ (scrubSecretValues(split, values))
       } catch (error) {
         const message = error instanceof SourcesConfigError
           ? error.message

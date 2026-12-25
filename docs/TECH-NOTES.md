@@ -119,14 +119,38 @@ curl -s -b "$HOME/c.txt" -X POST http://127.0.0.1:52121/api/session/list \
 `deepseek-account` 路由读 `deepseek-account-platform/default` 凭据，
 额度用尽时报 `ACCOUNT_QUOTA`。
 
+对话配置还多一层：宿主把 `flowboard_config` 注册成会话内 agent 的工具，
+模型得先跑完一个回合才能发起工具调用。干净实例上没有可用路由时，
+`request/header` 里工具已注册、但 `assistant/attempt` 直接以
+`MISSING_CREDENTIAL` 结束，工具一次都调不起来；这个失败由**宿主回合层产生**，
+不是插件校验错误，也不是 `flowboard/*` 错误码。前置检查步骤写在
+[使用说明 · 8.0 前置检查](USER-GUIDE.md#80-前置检查模型路由与凭据)；
+凭据示例统一用 `EXAMPLE_TOKEN_ENV` 或 `<YOUR_TOKEN_ENV>`，只写变量名不写值。
+本轮未重新复现该原始失败，以上为既有观察与宿主契约的记录。
+
+## 错误码映射：对话侧与面板侧
+
+同一个定义校验失败在两面用不同的码，**message 一致**（同一个 adapter 产生）：
+
+| 调用面 | 错误码 | message |
+| --- | --- | --- |
+| `flowboard_config` 工具（对话侧） | `flowboard/invalid-definition` | `invalid-definition: projectPath must look like "group/project"` |
+| 面板 `POST /flowboard/api/sources`（HTTP 侧） | `400 invalid_request` | 同上（面板本地化为「保存来源失败: …」） |
+
+前者是 [config-tool 错误码表](../skills/flowboard-config/references/config-tool.md)
+里的 `flowboard/*` 码、带 `path` 指向出错字段；后者是 HTTP 状态信封。
+两面共用同一批 store / validator，本轮**只在文档加映射行**，
+没有在 API 层统一错误码（统一延后 P9，会改动 API 契约与现有调用方）。
+对照表与截图见 [使用说明 · 8.3](USER-GUIDE.md#83-两条失败路径截图-13--14)。
+
 ## 隔离实例的凭据落点
 
 隔离 home 的凭据在 `$DSH_HOME/.credentials.yaml`。`records` 段的键必须是
-`<scope>/<id>` 形状；形如 `MINIMAX_CN_API_KEY` 的裸名字属于 `refs:` 段，
-放错段会让整个凭据提供方拒绝加载：
+`<scope>/<id>` 形状；形如 `EXAMPLE_TOKEN_ENV`（示例变量名，也可用
+`<YOUR_TOKEN_ENV>`）的裸名字属于 `refs:` 段，放错段会让整个凭据提供方拒绝加载：
 
 ```
-TypeError: credential key "MINIMAX_CN_API_KEY" must be "<scope>/<id>"
+TypeError: credential key "EXAMPLE_TOKEN_ENV" must be "<scope>/<id>"
 ```
 
 ## 隔离实例的搭建与验收（devcloud）

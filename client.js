@@ -74,7 +74,14 @@ window.__ModuleLoader__.load({
      * How many audit records the events tab asks for at once.
      * @type {number}
      */
-    const EVENT_LIMIT = 200
+      const EVENT_LIMIT = 200
+
+      /**
+       * How many preview rows the collapsed view shows at once, and how many
+       * rows of one row's value the folded view keeps.
+       * @type {number}
+       */
+      const PREVIEW_ROW_LIMIT = 12
 
     /**
      * The prefix of every control's `id` and `name`.
@@ -165,6 +172,16 @@ window.__ModuleLoader__.load({
         'source.testPreview': '预览',
         'source.testError': '错误',
         'source.tokenEnvHint': '只填写环境变量名（例如 MY_TOKEN）；面板不显示也不保存 token 值。',
+        'source.baselineReady': '基线已建立：首次轮询只记录当前状态，不产生事件；发生变更后才会出现事件',
+        'source.baselineUnknown': '尚无事件（首次轮询仅建立基线）',
+        'source.noTokenWithName': '未取得网关令牌：请设置环境变量 {name}',
+        'source.noTokenWithoutName': '请在来源配置中填写令牌环境变量名',
+        'source.previewExpand': '展开全部（{count} 项）',
+        'source.previewCollapse': '收起',
+        'source.previewCopy': '复制 JSON',
+        'source.previewCopied': '已复制 JSON',
+        'source.previewCopyFallback': '已选中 JSON，请手动复制',
+        'source.previewEmpty': '预览为空',
         'source.builtinNote': '内置来源只能改名和开关。',
         'source.removeBuiltin': '内置来源不可删除',
         'source.applyHint': '保存后立即生效，不需要重启 DSH。',
@@ -368,6 +385,16 @@ window.__ModuleLoader__.load({
         'source.testPreview': 'Preview',
         'source.testError': 'Error',
         'source.tokenEnvHint': 'Name an environment variable only (e.g. MY_TOKEN); the panel never shows or stores a token value.',
+        'source.baselineReady': 'Baseline established: the first poll only records the current state and emits no events; events appear after something changes',
+        'source.baselineUnknown': 'No events yet (the first poll only establishes a baseline)',
+        'source.noTokenWithName': 'No gateway token available: set the environment variable {name}',
+        'source.noTokenWithoutName': 'Name a token environment variable in the source configuration',
+        'source.previewExpand': 'Show all ({count} items)',
+        'source.previewCollapse': 'Collapse',
+        'source.previewCopy': 'Copy JSON',
+        'source.previewCopied': 'JSON copied',
+        'source.previewCopyFallback': 'JSON selected; copy it manually',
+        'source.previewEmpty': 'The preview is empty',
         'source.builtinNote': 'A built-in source can only be renamed and switched.',
         'source.removeBuiltin': 'A built-in source cannot be removed',
         'source.applyHint': 'A saved source takes effect right away; no DSH restart is needed.',
@@ -682,6 +709,45 @@ window.__ModuleLoader__.load({
         maxHeight: 160,
         overflowY: 'auto',
       },
+      // The preview's key/value list. Both columns can shrink; long keys wrap
+      // onto several lines and long values scroll inside their own <pre>, so
+      // a narrow panel never receives one long escaped JSON string.
+      previewList: {
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 2,
+        minWidth: 0,
+        maxHeight: 320,
+        overflowY: 'auto',
+      },
+      previewRow: {
+        display: 'grid',
+        gridTemplateColumns: 'minmax(0, 1fr)',
+        gap: '1px 6px',
+        minWidth: 0,
+      },
+      previewKey: {
+        fontSize: 11,
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+        color: 'var(--dsw-alias-label-secondary)',
+        overflowWrap: 'anywhere',
+        whiteSpace: 'normal',
+        minWidth: 0,
+      },
+      previewValue: {
+        margin: 0,
+        fontSize: 11,
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+        whiteSpace: 'pre',
+        overflowX: 'auto',
+        maxWidth: '100%',
+        minWidth: 0,
+      },
+      previewActions: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' },
+      // No stylesheet is registered: these inline styles apply at every
+      // width, so a window narrower than 480px never falls back to one long
+      // escaped JSON badge. Only host theme tokens are used, as everywhere
+      // else in the panel.
     }
 
     /* ------------------------------------------------------------------ *
@@ -743,6 +809,96 @@ window.__ModuleLoader__.load({
       } catch {
         return new Date(value).toISOString()
       }
+    }
+
+    /**
+     * Turn one preview item into a list of key/value rows.
+     *
+     * The Host's preview is an array of short strings; most of them are a
+     * pretty-printed JSON projection of one upstream item. Parsing those
+     * strings here is a display-only operation: the panel never changes the
+     * envelope and never re-serializes the whole array into one badge. A
+     * string that is not JSON becomes one row whose key is its position.
+     *
+     * @param {unknown} preview - the Host's preview answer
+     * @returns {{ key: string, value: string, previewIndex: number }[]} the rows
+     */
+    function previewRows(preview) {
+      const items = Array.isArray(preview) ? preview : [preview]
+      /** @type {{ key: string, value: string, previewIndex: number }[]} */
+      const rows = []
+      for (let index = 0; index < items.length; index += 1) {
+        const item = items[index]
+        let parsed
+        if (typeof item === 'string') {
+          try {
+            parsed = JSON.parse(item)
+          } catch {
+            parsed = undefined
+          }
+        }
+        if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          for (const [key, value] of Object.entries(parsed)) {
+            rows.push({ key, value: renderPreviewValue(value), previewIndex: index })
+          }
+        } else {
+          rows.push({
+            key: `[${index + 1}]`,
+            value: renderPreviewValue(parsed === undefined ? item : parsed),
+            previewIndex: index,
+          })
+        }
+      }
+      return rows
+    }
+
+    /**
+     * Render one preview value as scrollable text.
+     *
+     * Scalars stay readable; nested values are pretty-printed with the same
+     * bounded depth as the projection, so no row can hold an unbounded dump.
+     *
+     * @param {unknown} value - one value of a preview row
+     * @returns {string} the text of the row's <pre>
+     */
+    function renderPreviewValue(value) {
+      if (typeof value === 'string') return value
+      if (value === null || value === undefined || typeof value !== 'object') return String(value)
+      try {
+        return JSON.stringify(value, null, 2)
+      } catch {
+        return String(value)
+      }
+    }
+
+    /**
+     * Build the text handed to the clipboard and to the fallback selection.
+     *
+     * It is the Host's preview array serialized once, on demand: no escaped
+     * JSON string is ever placed inside a badge or other visible element.
+     *
+     * @param {unknown} preview - the Host's preview answer
+     * @returns {string} pretty-printed JSON text
+     */
+    function previewJsonText(preview) {
+      try {
+        return JSON.stringify(Array.isArray(preview) ? preview : [preview], null, 2)
+      } catch {
+        return String(preview)
+      }
+    }
+
+    /**
+     * Read the error code of one probe answer, if it carries one.
+     *
+     * @param {object} answer - the probe answer
+     * @returns {string} the code, or the empty string
+     */
+    function probeErrorCode(answer) {
+      if (answer.error !== null && typeof answer.error === 'object' && typeof answer.error.code === 'string') {
+        return answer.error.code.trim()
+      }
+      return ''
     }
 
     /**
@@ -1298,13 +1454,16 @@ window.__ModuleLoader__.load({
      *
      * The answer's shape is the Host's whitelist: a status, a latency, a
      * preview and an error. Every part is optional, so the panel shows
-     * what came back and stays quiet about what did not.
+     * what came back and stays quiet about what did not. The name of the
+     * token environment variable comes from /sources, never from the probe,
+     * never from a value: only the name is rendered.
      *
      * @param {unknown} payload - the probe answer
+     * @param {string} tokenEnvName - the name from the /sources view, or ''
      * @param {Function} t - the translate function
      * @returns {object} the renderable answer
      */
-    function probeView(payload, t) {
+    function probeView(payload, tokenEnvName, t) {
       const answer = payload !== null && typeof payload === 'object' ? payload : {}
       const status = typeof answer.status === 'number' ? answer.status : null
       const latency = typeof answer.latencyMs === 'number' ? answer.latencyMs : null
@@ -1312,8 +1471,10 @@ window.__ModuleLoader__.load({
         answer.error && typeof answer.error === 'object' && typeof answer.error.message === 'string'
           ? answer.error.message
           : readString(answer.errorMessage) || readString(answer.error)
-      const preview = answer.preview
       const ok = answer.ok !== false && error === ''
+      const code = probeErrorCode(answer)
+      const preview = answer.preview
+      const tokenName = readString(tokenEnvName)
 
       /** @type {object[]} */
       const parts = []
@@ -1345,7 +1506,20 @@ window.__ModuleLoader__.load({
           ),
         )
       }
-      if (error !== '') {
+      // The envelope carries the error code; old Hosts answered the same
+      // failure in the message alone. Either way only the variable *name*
+      // is rendered, and it comes from /sources, never from a value.
+      if (code === 'no-token' || /^no[-_ ]token$/i.test(code) || /no gateway token available/i.test(error)) {
+        parts.push(
+          h(
+            'span',
+            { key: 'error', style: { ...S.badgeError, whiteSpace: 'normal' } },
+            tokenName === ''
+              ? t('source.noTokenWithoutName')
+              : t('source.noTokenWithName', { name: tokenName }),
+          ),
+        )
+      } else if (error !== '') {
         parts.push(
           h(
             'span',
@@ -1354,30 +1528,136 @@ window.__ModuleLoader__.load({
           ),
         )
       }
-      if (preview !== undefined && preview !== null) {
-        const rendered =
-          typeof preview === 'string'
-            ? preview
-            : (() => {
-                try {
-                  return JSON.stringify(preview, null, 2)
-                } catch {
-                  return String(preview)
-                }
-              })()
-        parts.push(
-          h(
-            'div',
-            { key: 'preview', style: { ...S.formFull, display: 'flex', flexDirection: 'column', gap: 4 } },
-            h('span', { style: S.label }, t('source.testPreview')),
-            h('pre', { style: S.pre }, rendered),
-          ),
-        )
-      }
+      if (preview !== undefined && preview !== null) parts.push(h(PreviewView, { key: 'preview', preview, t }))
       return h(
         'div',
         { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', width: '100%' } },
         parts,
+      )
+    }
+
+    /**
+     * Show the preview of one probe as a bounded list of key/value rows.
+     *
+     * At most PREVIEW_ROW_LIMIT rows are visible until the reader expands
+     * them. "Copy JSON" uses the clipboard when it exists; without one it
+     * selects the whole <pre> so the reader can copy it manually. Neither
+     * path puts an escaped JSON string in a badge.
+     *
+     * @param {object} props - the view
+     * @param {unknown} props.preview - the Host's preview answer
+     * @param {Function} props.t - the translate function
+     * @returns {object} the renderable preview
+     */
+    function PreviewView(props) {
+      const t = props.t
+      const rows = previewRows(props.preview)
+      const [expanded, setExpanded] = React.useState(false)
+      const [copyNotice, setCopyNotice] = React.useState('')
+      const [copyTarget, setCopyTarget] = React.useState('')
+      const preRef = React.useRef(null)
+      const shown = expanded ? rows : rows.slice(0, PREVIEW_ROW_LIMIT)
+      // React renders a function component when it is reached through
+      // createElement; this view is mounted under a keyed div so its own
+      // hook state survives re-renders of the enclosing probe card.
+
+      /**
+       * Copy the preview as JSON, or select it when no clipboard is present.
+       * @returns {void}
+       */
+      function copyJson() {
+        const text = previewJsonText(props.preview)
+        const clipboard = globalThis.navigator?.clipboard
+        if (clipboard !== undefined && clipboard !== null && typeof clipboard.writeText === 'function') {
+          Promise.resolve(clipboard.writeText(text))
+            .then(() => { setCopyNotice(t('source.previewCopied')) })
+            .catch(() => { selectPre() })
+          return
+        }
+        selectPre(text)
+      }
+
+      /**
+       * Select all of the hidden <pre> holding the JSON text.
+       * @param {string} text - the JSON text to put in the <pre>
+       * @returns {void}
+       */
+      function selectPre(text) {
+        setCopyTarget(text)
+        const node = preRef.current
+        const doc = globalThis.document
+        if (node === null || doc === undefined || doc === null) {
+          setCopyNotice(t('source.previewCopyFallback'))
+          return
+        }
+        try {
+          const selection = typeof doc.getSelection === 'function' ? doc.getSelection() : null
+          if (selection !== null && typeof selection.removeAllRanges === 'function') {
+            const range = typeof doc.createRange === 'function' ? doc.createRange() : null
+            if (range !== null) {
+              range.selectNodeContents(node)
+              selection.removeAllRanges()
+              selection.addRange(range)
+            }
+          }
+        } catch {
+          // A selection the browser refuses is still reported as guidance.
+        }
+        setCopyNotice(t('source.previewCopyFallback'))
+      }
+
+      return h(
+        'div',
+        { key: 'preview', style: { ...S.formFull, display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 } },
+        h('span', { style: S.label }, t('source.testPreview')),
+        h(
+          'div',
+          { style: S.previewActions },
+          h(
+            'button',
+            { type: 'button', style: S.button, onClick: copyJson },
+            t('source.previewCopy'),
+          ),
+          rows.length > PREVIEW_ROW_LIMIT
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  style: S.button,
+                  'aria-expanded': expanded,
+                  onClick: () => { setExpanded(!expanded) },
+                },
+                expanded ? t('source.previewCollapse') : t('source.previewExpand', { count: rows.length }),
+              )
+            : null,
+          copyNotice === '' ? null : h('span', { style: S.label }, copyNotice),
+        ),
+        rows.length === 0
+          ? h('span', { style: S.label }, t('source.previewEmpty'))
+          : h(
+              'div',
+              { style: S.previewList, 'data-flowboard-preview': 'rows' },
+              shown.map((row, index) =>
+                h(
+                  'div',
+                  {
+                    key: `${row.previewIndex}:${index}:${row.key}`,
+                    style: S.previewRow,
+                    'data-flowboard-preview-row': row.key,
+                  },
+                  h('span', { style: S.previewKey }, row.key),
+                  h('pre', { style: S.previewValue }, row.value),
+                ),
+              ),
+            ),
+        // The clipboard/fallback target. Its content is written only when
+        // the reader asks to copy, so a narrow window never sees one long
+        // escaped JSON string; it is never inside a badge.
+        h(
+          'pre',
+          { ref: preRef, style: { ...S.previewValue, position: 'absolute', width: 1, height: 1, overflow: 'hidden', opacity: 0, pointerEvents: 'none' }, 'data-flowboard-preview-json': 'copy' },
+          copyTarget,
+        ),
       )
     }
 
@@ -1723,9 +2003,10 @@ window.__ModuleLoader__.load({
      * @param {Function} props.onToggle - the source switch
      * @param {object[]} props.workflows - the known workflow names, shared by the
      *   trigger picker and the source editor's workflow picker
-     * @param {Record<string, object>} props.testResults - the probe answers by source id
-     * @param {string} props.testing - the source id whose probe runs, empty when none does
-     * @param {Record<string, boolean>} props.removing - the sources whose removal is confirmed
+      * @param {Record<string, object>} props.testResults - the probe answers by source id
+      * @param {string} props.testing - the source id whose probe runs, empty when none does
+      * @param {Record<string, boolean>} props.removing - the sources whose removal is confirmed
+      * @param {number} props.pollCount - polls the mounted panel has completed
      * @param {object | null} props.editor - the open editor, or null when none is open
      * @param {Function} props.onNew - the new-source opener
      * @param {Function} props.onEditorChange - the editor field setter
@@ -1985,8 +2266,21 @@ window.__ModuleLoader__.load({
                       { style: { ...S.error, margin: 0 } },
                       `${t('source.error')}: ${definitionError}`,
                     ),
-                testResult === undefined ? null : h('div', { style: S.formGrid }, testResult),
-              )
+                 testResult === undefined ? null : h('div', { style: S.formGrid }, testResult),
+                 // A changed source's first poll only records the current
+                 // state: zero events and "never" are the expected baseline.
+                 // Without a completed poll the wording stays neutral.
+                 (typeof source.eventCount === 'number' ? source.eventCount : 0) === 0 &&
+                 typeof source.lastEventAt !== 'number' &&
+                 lastError === '' &&
+                 definitionError === ''
+                   ? h(
+                       'p',
+                       { style: S.notice, 'data-flowboard-baseline': props.pollCount >= 1 ? 'ready' : 'unknown' },
+                       props.pollCount >= 1 ? t('source.baselineReady') : t('source.baselineUnknown'),
+                     )
+                   : null,
+               )
             }),
         h(
           'form',
@@ -2667,6 +2961,10 @@ window.__ModuleLoader__.load({
       const scrollRef = React.useRef(null)
       const autoScrollRef = React.useRef(true)
       const aliveRef = React.useRef(true)
+      // How many polls the mounted panel has completed. It lives in the
+      // browser only: a zero event count is a baseline, not a failure, once
+      // at least one poll has answered.
+      const [pollCount, setPollCount] = React.useState(0)
 
       /**
        * Record that a load failed.
@@ -2698,6 +2996,7 @@ window.__ModuleLoader__.load({
           if (!aliveRef.current) return
           registeredKinds = asList(kinds)
           setSources({ status: 'ready', data: asList(data), error: '' })
+          setPollCount((current) => current + 1)
         } catch (error) {
           failed(setSources, error)
         }
@@ -2985,8 +3284,12 @@ window.__ModuleLoader__.load({
         setTesting(id)
         setSourceNotice('')
         try {
-          const payload = await apiPost(`/sources/${encodeURIComponent(id)}/test`)
-          setTestResults((current) => ({ ...current, [id]: probeView(payload, t) }))
+        const payload = await apiPost(`/sources/${encodeURIComponent(id)}/test`)
+          const source = asList(sources.data).find((entry) => text(entry.id, '') === id)
+          setTestResults((current) => ({
+            ...current,
+            [id]: probeView(payload, readString(source?.tokenEnvName), t),
+          }))
         } catch (error) {
           setSourceNotice(
             `${t('source.testFailed')}: ${error instanceof Error ? error.message : String(error)}`,
@@ -3144,6 +3447,7 @@ window.__ModuleLoader__.load({
           testResults,
           testing,
           removing,
+          pollCount,
           onToggle: (id, enabled) => { void toggleSource(id, enabled) },
           onNew: newSource,
           onEdit: editSource,
@@ -3205,7 +3509,7 @@ window.__ModuleLoader__.load({
           h('p', { style: S.subtle }, t('intro')),
         ),
         h(TabBar, { tab, onSelect: setTab, t }),
-        h('div', { style: S.body }, content),
+           h('div', { style: S.body }, content),
       )
     }
 

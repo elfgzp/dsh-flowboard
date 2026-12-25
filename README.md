@@ -192,6 +192,7 @@ curl -X POST http://127.0.0.1:<port>/flowboard/ingest \
 | 新建来源报**「必须只引用环境变量」**，来源被禁用 | 凭据形状的字段（`token` / `secret` / `password` / `apiKey` / `authorization`）里写了字面量 | 改成 `tokenEnv: "NAME"` 或 `tokenHeader: { "name": "…", "env": "NAME" }`，只写变量名 |
 | `http-poll` 源**一直 401**，面板显示 `http_status` | 凭据的环境变量没设、设了空值，或它不在请求头里 | 检查变量是否已导出；需要自定义头就写 `tokenHeader: { "name": "x-…-token", "env": "NAME" }`；注意请求只发到 `url` 的精确 origin |
 | `fs-watch` 源**不触发**，面板显示 `degraded` 或一直没事件 | 目录不存在或被拒绝（`/` 与家目录根需 `allowBroadWatch: true`）、filter 没匹配上、或改动都落在同一个防抖窗口里被合并了 | 面板「测试」按钮只读探针会报出原因；确认 `watch` 指向存在的绝对路径、`filter` 用的是 `**/*.md` 这类 glob；`debounceMs` / `maxWaitMs` 决定一次改动多久后才算一个事件 |
+| 同一处定义校验失败，对话工具回报 `flowboard/invalid-definition`，面板却显示 `400 invalid_request` | 两侧共用同一批 store / validator，message 由同一个 adapter 产生且一致；错误码前缀分属工具信封与 HTTP 状态信封，本轮**未做 API 层统一** | 按映射对照：对话侧 `flowboard/invalid-definition` ↔ 面板 `400 invalid_request`，**message 一致**，以 message 与 `path` 定位字段；详见 [使用说明 · 错误码映射](docs/USER-GUIDE.md#83-两条失败路径截图-13--14) 与 [config-tool 错误码表](skills/flowboard-config/references/config-tool.md)。统一错误码延后 P9 |
 
 ## 零内网声明
 

@@ -281,6 +281,7 @@ curl -s -b c.txt -X PUT "$BASE/workflows/review-loop/override" \
 | 「运行中」Tab 的「会话」显示「会话待绑定」且按钮禁用，但左侧会话树里明明有 `[flow] …` 会话 | 旧版 `GET /flows` 的流程视图没带 `sessionId`，面板拿不到当前轮次的会话 id | 已修复：视图从账本 `pendingRuns` 里取**当前轮次、未被 superseded** 的 `sessionId`，按钮即可跳转；确实还没有会话时保留禁用态与该文案 |
 | 来源表单里 `workflow` 是自由文本框，填错名字要到事件到达才在审计里变成 `unknown_workflow` | 第三方 kind 的 `clientFields` 把该字段声明成 `text`，面板原样映射 | 已修复：面板对**所有** kind 把名为 `workflow` 的字段识别成下拉，选项来自 `GET /workflows`，留空为默认工作流，旧值仍保留可编辑 |
 | 打开第三方 kind 表单，DevTools console 报 `A form field element should have an id or name attribute (count: 39)` | 旧版控件用 label 包住但没有 `id`/`name`，影响可访问性、自动填充与测试定位 | 已修复：控件按表单 scope + `field.name` 生成稳定 `id`/`name`，`condition.path` 这类带点名字做转义；标签优先取适配器的 `label` 或本地化 `labelKey` |
+| 同一处定义校验失败，对话工具回报 `flowboard/invalid-definition`，面板却显示 `400 invalid_request`，按错误码检索时分叉 | 两者共用同一批 store / validator，message 由同一个 adapter 产生且一致；错误码前缀属于各自调用面（工具信封 vs HTTP 状态信封），本轮**未做 API 层统一** | 按 [8.3 的映射行](#83-两条失败路径截图-13--14) 对照：对话侧 `flowboard/invalid-definition` ↔ 面板侧 `400 invalid_request`，**message 一致**（如 `invalid-definition: projectPath must look like "group/project"`）；以 message 与 `path` 定位字段，统一错误码延后 P9 |
 
 ---
 
@@ -319,6 +320,30 @@ curl -s -b c.txt -X PUT "$BASE/workflows/review-loop/override" \
 ---
 
 ## 8. 用对话配置
+
+### 8.0 前置检查（模型路由与凭据）
+
+「用对话配置」不是绕过模型的独立通道：`flowboard_config` 是宿主注册给**会话内 agent** 的工具，
+必须由模型发起一次工具调用才能执行。因此**先有可用的模型路由与凭据，才有对话配置**：
+
+1. 在「设置 → 模型」确认至少一条 `models/catalog` 里可路由的 provider，并已配置凭据
+   （`apiKeyEnv` 只写环境变量名，例如 `EXAMPLE_TOKEN_ENV` 或 `<YOUR_TOKEN_ENV>`；
+   默认路由读 `DEEPSEEK_API_KEY`）；必要时设置 `agent-default-model`。
+2. 新开会话发一句「用 flowboard_config 列来源类型」：若 `request/header` 已有
+   `header.tools[]` 里的 `flowboard_config`，但 `assistant/attempt` 直接以
+   `MISSING_CREDENTIAL` 结束，说明**工具注册没问题、模型回合没跑起来**——
+   此时 `flowboard_config` 一次都调不起来，任何配置动作都无从开始。
+3. 先按第 1 步补齐凭据再重试；不要把这个失败误判成插件未激活或工具未注册
+   （后者见 1.1 / 1.2 与第 5 节）。
+
+干净实例（只挂 `@deepseek-ai/dsh-web-app` 与三只插件、不设模型凭据）上，
+首回合即 `MISSING_CREDENTIAL` 是**宿主产生的失败**，不是本插件的校验错误；
+本轮不改代码，只把这条依赖写成前置条件。会话能建出来、工具能注册，
+和模型能跑完整回合是三件事，排查时逐层分开看（另见 1.3 与
+[技术札记 · 模型路由在隔离实例里的可用性](TECH-NOTES.md#模型路由在隔离实例里的可用性)）。
+
+> 本节的检查项来自隔离实例上的既有观察与宿主契约；原始失败本轮**未重新复现**，
+> 见第 9 节 O3 的「未验证项」。
 
 第 3、4 节写的是点面板表单；本节写**在普通对话里配置**：不点 UI、不手写
 `sources.json`、不新增 HTTP 调用。唯一入口是宿主内注册的 `flowboard_config` 工具，
@@ -421,7 +446,18 @@ curl -s -b c.txt -X PUT "$BASE/workflows/review-loop/override" \
 ![非法 projectPath：保存来源失败与 group/project 提示](<images/14-invalid-definition.png>)
 
 两处文案主体一致（对话侧带 `flowboard/` 前缀与错误码，面板侧把同一 message
-本地化成「测试失败 / 保存来源失败」）。按 core 配置技能约定的格式回报：
+本地化成「测试失败 / 保存来源失败」）。
+
+**错误码映射（O8）**：同一次定义校验失败在两面的表示如下，用于按码检索时对齐；
+本轮只在文档加映射行，**没有在 API 层统一错误码**（统一延后 P9）。
+
+| 调用面 | 错误码 | message | 关系 |
+| --- | --- | --- | --- |
+| `flowboard_config` 工具（对话侧） | `flowboard/invalid-definition` | `invalid-definition: projectPath must look like "group/project"` | **与面板侧 message 一致**，`path` 指向出错字段；这是 [技能错误码表](../skills/flowboard-config/references/config-tool.md) 里的 `flowboard/*` 码 |
+| 面板 `POST /flowboard/api/sources`（HTTP 侧） | `400 invalid_request` | 同上（面板本地化为「保存来源失败: …」） | 同一 adapter message；**码不同属两面各自的错误信封，本轮未统一**，API 层统一延后 P9 |
+
+按 core 配置技能约定的格式回报（也见
+[技术札记 · 错误码映射](TECH-NOTES.md#错误码映射对话侧与面板侧)）：
 
 ```
 动作 = <action>
@@ -438,7 +474,7 @@ curl -s -b c.txt -X PUT "$BASE/workflows/review-loop/override" \
 `state/flowboard/audit.jsonl` 三个文件做的 grep 证明：
 
 - 只出现**变量名**：自定义 token 环境变量名 / `apiUserEnv` / `selfNickEnv` /
-  故意留空的 `<TOKEN_ENV>`（用于触发 no-token 失败路径）等，共 5 个名字；
+  故意留空的 `<YOUR_TOKEN_ENV>`（用于触发 no-token 失败路径）等，共 5 个名字；
 - 逐个取 `.env.start` 的 7 个值做字面量子串比对，`TOTAL_OCCURRENCES = 0`；
   `Bearer <值>` 等 secret 形状的模式匹配也是 0；
 - 探针响应、`/sources` API 视图、账本与审计同样只带变量名
@@ -453,15 +489,30 @@ curl -s -b c.txt -X PUT "$BASE/workflows/review-loop/override" \
 ## 9. 使用中发现的可优化点
 
 以下来自 P7 真机对话配置与面板对照，逐条给**复现步骤**与**建议改法**；
-本节只记录观察与建议，不改代码。
+本节只记录观察与建议，不改代码。最后一列是 P8 本轮的处置结论
+（**已修 / 延后+理由 / 未验证项**），由顾问拍板，不改 API 层错误码。
 
-| 编号 | 现象与影响 | 复现步骤 | 建议改法 |
-| --- | --- | --- | --- |
-| **O1** | `flowboard_config` 的模型侧渲染只有一句 `Flowboard configuration: <action> succeeded.`，`data` 信封（新建来源的归一化字段、探针的 `ok/status/total/error`）不出现在工具结果文本里。对话里模型明确回报「无法从这次调用显示已存定义」，用户只能切到面板才能自验 | 1. 普通对话调用 `create_source` 或 `test_source`；2. 看 tool result 文本只有 succeeded 一行；3. 对照截图 10/11 的面板探针卡 | 工具 `render` 把 `data` 的关键字段（`id` / `kind` / `enabled` / `entry` / `steps` / `probe.ok` / `probe.error.code`）渲染成短摘要，或提供 `action=describe` 的读动作；让「写一次、验一步」在对话内闭环 |
-| **O2** | 探针失败时 `test_source` 外层信封仍是 `ok: true`（工具文本 `test_source succeeded.`），只有 `data.probe.error.code = no-token` 说明失败；对话侧容易把「工具调用成功」误读成「探针通过」 | 1. 用对话建 `tokenEnv` 指向未设置变量的合并请求源；2. 对话调 `test_source`，读信封；3. 面板点「测试」看「测试失败 · 错误: no gateway token available」（截图 13） | 把 `probe.error.code/message` 写进工具渲染文本（如 `test_source: probe failed (no-token): no gateway token available`），或让失败探针返回 `ok: false` 失败信封；不改变 `data.probe` 的封闭契约 |
-| **O3** | 干净隔离实例上「对话配置」要先有可用模型路由，否则回合以 `MISSING_CREDENTIAL` 结束、`flowboard_config` 一次都调不起来；安装文档没有把「配置工具需要模型凭据」写成前置条件 | 1. 干净 profile 只挂 `@deepseek-ai/dsh-web-app` 与三只插件，不设 `DEEPSEEK_API_KEY` / 自定义 provider；2. 新建会话发一句「用 flowboard_config 列来源类型」；3. 看 `request/header` 是 `deepseek-official` 但 `assistant/attempt` 直接 `MISSING_CREDENTIAL` | 第 1.3 节之外，在「用对话配置」开头补一句「对话配置同样依赖模型路由；`MISSING_CREDENTIAL` 时先到设置 → 模型配置 provider/API Key」；或安装前置检查里一并提示 |
-| **O4** | 对话 `create_source` 必须显式给 `id`，面板「新建来源」却会按 `idPrefix + 名称 slug` 自动生成并在表单顶部提示。从面板切到对话时最容易漏这个字段 | 1. 对话调 `create_source` 只给 `kind` / `projectPath` / `workspacePath`；2. 读 `flowboard/invalid-definition`：`id must be a non-empty string`；3. 对照面板截图 14 顶部「标识由来源类型自动生成（<idPrefix>-source）」 | 工具按 `list_source_kinds` 的 `idPrefix` 生成 id 并在返回里给出；或在错误信息里附一句「参考 idPrefix 显式写 id」。服务端生成 id 作为可选后续优化（与第 6 节 S3 一致） |
-| **O5** | `changed` 首次轮询只建基线、不产事件，面板显示「事件数 0 / 最近事件 从未」，用户常误判「配了没生效」而重复建来源 | 1. 对话 `create_source` 一条合并请求源；2. 立刻看「来源」Tab 的「事件数 0」与「事件」Tab；3. 等到上游条目值真的变化才出现 `event.received` | 探针成功后在对话回报里附一句「首次轮询仅建基线，暂无事件是预期行为」；面板在 `eventCount: 0` 的来源卡上给「基线已建立」提示（不改账本语义） |
-| **O6** | `no-token` 面板只说 `no gateway token available`，没告诉用户该设哪个环境变量；`/sources` API 其实已有 `tokenEnvName` / `tokenEnvConfigured` | 1. 建 `tokenEnv: <TOKEN_ENV>`（故意留空）的来源；2. 点「测试」看截图 13 的红色错误卡；3. `curl -b c.txt .../sources` 看该来源的 `tokenEnvName` | 测试失败卡里显示「请设置环境变量 `<tokenEnvName>`」（只显示名字不显示值），与配置技能的「no-token 只说变量名」保持一致 |
-| **O7** | 探针「预览」把整条投影 JSON 以转义字符串塞进一个 badge，窄屏下很长、不可折叠也不可复制（截图 10/11） | 1. 「来源」Tab 对任一适配器来源点「测试」；2. 看「预览」下两串 `{\n "id": ...}` 文本横向铺满卡片 | 预览改折叠列表 / 可复制代码块，超长截断 + 「展开」；对 8/9 项投影字段逐行显示键值 |
-| **O8** | 同一校验失败在对话侧是 `flowboard/invalid-definition`、面板侧是 `400 invalid_request`，主体 message 一致但码不同，用户按错误码检索时会分叉 | 1. 对话 `create_source` 给 `projectPath: "not-a-project"`；2. 面板「新建来源」同样填 `not-a-project` 保存；3. 对照截图 14 与工具失败信封 | 在本文档第 5 节故障对照或 skill 的错误码表里加一行「面板 `invalid_request` ↔ 工具 `flowboard/invalid-definition`，同一 adapter message」；长期由 API 层统一错误码 |
+> 状态口径：「本轮修」指P8-A / P8-B 代码卡的实现与自测，交付证据以各自任务卡为准；
+> 本卡只负责文档，不代它们声明已验证。「未验证项」一律单列，不写成已发生结论。
+
+| 编号 | 现象与影响 | 复现步骤 | 建议改法 | 本轮处置（已修 / 延后+理由 / 未验证项） |
+| --- | --- | --- | --- | --- |
+| **O1** | `flowboard_config` 的模型侧渲染只有一句 `Flowboard configuration: <action> succeeded.`，`data` 信封（新建来源的归一化字段、探针的 `ok/status/total/error`）不出现在工具结果文本里。对话里模型明确回报「无法从这次调用显示已存定义」，用户只能切到面板才能自验 | 1. 普通对话调用 `create_source` 或 `test_source`；2. 看 tool result 文本只有 succeeded 一行；3. 对照截图 10/11 的面板探针卡 | 工具 `render` 把 `data` 的关键字段（`id` / `kind` / `enabled` / `entry` / `steps` / `probe.ok` / `probe.error.code`）渲染成短摘要，或提供 `action=describe` 的读动作；让「写一次、验一步」在对话内闭环 | **已修（本轮，P8-A）**：工具成功渲染文本补有界摘要（`id` / `kind` / `entry` / steps 数 / probe 状态，≤8 行 ≤400 字符）；若 15 动作里已有读定义动作则不新增 `describe`。**未验证项**：本卡不改 `src/**` 与 `skills/**`，摘要的实际文本与动作数由 P8-A 自测给出，本节不代其声明。 |
+| **O2** | 探针失败时 `test_source` 外层信封仍是 `ok: true`（工具文本 `test_source succeeded.`），只有 `data.probe.error.code = no-token` 说明失败；对话侧容易把「工具调用成功」误读成「探针通过」 | 1. 用对话建 `tokenEnv` 指向未设置变量的合并请求源；2. 对话调 `test_source`，读信封；3. 面板点「测试」看「测试失败 · 错误: no gateway token available」（截图 13） | 把 `probe.error.code/message` 写进工具渲染文本（如 `test_source: probe failed (no-token): no gateway token available`），或让失败探针返回 `ok: false` 失败信封；不改变 `data.probe` 的封闭契约 | **已修（本轮，P8-A）**：探针型动作探针失败 → `ok: false` + `error.code`；写动作附带探针失败时保持 `ok: true`，但文本首行明写「已保存；探针失败 <code>」，`data` 只增不改。**未验证项**：信封实际取值由 P8-A 单测给出；本卡只记录文案约定。 |
+| **O3** | 干净隔离实例上「对话配置」要先有可用模型路由，否则回合以 `MISSING_CREDENTIAL` 结束、`flowboard_config` 一次都调不起来；安装文档没有把「配置工具需要模型凭据」写成前置条件 | 1. 干净 profile 只挂 `@deepseek-ai/dsh-web-app` 与三只插件，不设 `DEEPSEEK_API_KEY` / 自定义 provider；2. 新建会话发一句「用 flowboard_config 列来源类型」；3. 看 `request/header` 是 `deepseek-official` 但 `assistant/attempt` 直接 `MISSING_CREDENTIAL` | 第 1.3 节之外，在「用对话配置」开头补一句「对话配置同样依赖模型路由；`MISSING_CREDENTIAL` 时先到设置 → 模型配置 provider/API Key」；或安装前置检查里一并提示 | **已修（文档，本卡）**：第 8 章开头新增「8.0 前置检查（模型路由与凭据）」，写明对话配置依赖模型路由与凭据、干净实例无路由时首回合即 `MISSING_CREDENTIAL` 且 `flowboard_config` 一次都调不起来、失败由宿主产生（不改代码），凭据示例只用 `EXAMPLE_TOKEN_ENV` / `<YOUR_TOKEN_ENV>`。**延后（代码）**：不做插件启动前置检查代码，理由＝该失败由宿主在回合层产生，插件侧启动时无法替代宿主判定。**未验证项**：干净实例原始失败本轮未复现，前置检查项由既有观察与宿主契约推导；第 5 节与 [技术札记](TECH-NOTES.md#模型路由在隔离实例里的可用性) 已有对应契约记录。 |
+| **O4** | 对话 `create_source` 必须显式给 `id`，面板「新建来源」却会按 `idPrefix + 名称 slug` 自动生成并在表单顶部提示。从面板切到对话时最容易漏这个字段 | 1. 对话调 `create_source` 只给 `kind` / `projectPath` / `workspacePath`；2. 读 `flowboard/invalid-definition`：`id must be a non-empty string`；3. 对照面板截图 14 顶部「标识由来源类型自动生成（<idPrefix>-source）」 | 工具按 `list_source_kinds` 的 `idPrefix` 生成 id 并在返回里给出；或在错误信息里附一句「参考 idPrefix 显式写 id」。服务端生成 id 作为可选后续优化（与第 6 节 S3 一致） | **已修（错误提示，本轮 P8-A）**：`id` 缺失返回结构化错误并提示「面板会按 `idPrefix` + 名称 slug 自动生成，详见面板顶部提示」。**延后 P9（工具侧自动 id）**：理由＝仅当 core 已有共享 slug 函数才做，否则会与面板的 `sourceIdOf` 漂移；P8 不引入第二套生成逻辑（与第 6 节 S3 的「服务端生成 id 作为可选后续优化」一致）。**延后 P9（服务端生成 id）**：同 S3，非本轮范围。**未验证项**：错误提示实际文本由 P8-A 自测给出。 |
+| **O5** | `changed` 首次轮询只建基线、不产事件，面板显示「事件数 0 / 最近事件 从未」，用户常误判「配了没生效」而重复建来源 | 1. 对话 `create_source` 一条合并请求源；2. 立刻看「来源」Tab 的「事件数 0」与「事件」Tab；3. 等到上游条目值真的变化才出现 `event.received` | 探针成功后在对话回报里附一句「首次轮询仅建基线，暂无事件是预期行为」；面板在 `eventCount: 0` 的来源卡上给「基线已建立」提示（不改账本语义） | **已修（本轮，P8-B）**：面板在事件数 0 + 最近事件「从未」+ 已完成 ≥1 次轮询时显示「基线已建立：首次轮询只记录当前状态，不产生事件；发生变更后才会出现事件」；无轮询计数时用中性文案「尚无事件（首次轮询仅建立基线）」，不出现失败/异常字样、不提示重建来源、不自动重试。**未验证项**：面板文案与显示条件由 P8-B 离线渲染级断言给出；本卡不写 `client.js` / locale。 |
+| **O6** | `no-token` 面板只说 `no gateway token available`，没告诉用户该设哪个环境变量；`/sources` API 其实已有 `tokenEnvName` / `tokenEnvConfigured` | 1. 建 `tokenEnv: <YOUR_TOKEN_ENV>`（故意留空）的来源；2. 点「测试」看截图 13 的红色错误卡；3. `curl -b c.txt .../sources` 看该来源的 `tokenEnvName` | 测试失败卡里显示「请设置环境变量 `<tokenEnvName>`」（只显示名字不显示值），与配置技能的「no-token 只说变量名」保持一致 | **已修（本轮，P8-B）**：测试失败卡显示「未取得网关令牌：请设置环境变量 `<tokenEnvName>`」，名字取 `/sources` 的 `tokenEnvName`，只显示名字不显示值、不读环境变量值、不硬编码具体变量名；名字缺失时退化为「请在来源配置中填写令牌环境变量名」。文档里的示例统一写 `EXAMPLE_TOKEN_ENV` 或 `<YOUR_TOKEN_ENV>`。**未验证项**：面板实际文案由 P8-B 断言给出。 |
+| **O7** | 探针「预览」把整条投影 JSON 以转义字符串塞进一个 badge，窄屏下很长、不可折叠也不可复制（截图 10/11） | 1. 「来源」Tab 对任一适配器来源点「测试」；2. 看「预览」下两串 `{\n "id": ...}` 文本横向铺满卡片 | 预览改折叠列表 / 可复制代码块，超长截断 + 「展开」；对 8/9 项投影字段逐行显示键值 | **已修（本轮，P8-B）**：预览改逐行键值（最多 12 行）+「展开全部（N 项）」+「复制 JSON」，badge 内不再放转义 JSON 字符串，窄屏 key 换行、value 在 `<pre>` 内横向滚动；纯 DOM/CSS 零依赖。**未验证项**：<480px 窄屏快照与 locale key 集由 P8-B 自测给出。 |
+| **O8** | 同一校验失败在对话侧是 `flowboard/invalid-definition`、面板侧是 `400 invalid_request`，主体 message 一致但码不同，用户按错误码检索时会分叉 | 1. 对话 `create_source` 给 `projectPath: "not-a-project"`；2. 面板「新建来源」同样填 `not-a-project` 保存；3. 对照截图 14 与工具失败信封 | 在本文档第 5 节故障对照或 skill 的错误码表里加一行「面板 `invalid_request` ↔ 工具 `flowboard/invalid-definition`，同一 adapter message」；长期由 API 层统一错误码 | **已修（文档映射，本卡）**：第 5 节故障对照新增一行、8.3 新增「错误码映射（O8）」表，明确对话侧 `flowboard/invalid-definition` ↔ 面板侧 `400 invalid_request`、**message 一致**（同一 adapter message）；README 故障对照也补同一行。**延后 P9（API 层统一错误码）**：理由＝两面错误信封分属工具调用链与 HTTP 状态层，统一会改动 API 契约与现有调用方，本轮只做文档映射、不承诺已统一。**未验证项**：本卡不写 `src/**` 与 `skills/**`，技能错误码表本身未改；两侧码与 message 的一致性沿用 P7 真机观察（截图 13/14 与工具失败信封），本轮未重新复现。 |
+
+---
+
+## 10. 本轮（P8）文档变更索引
+
+- 第 5 节：新增 `flowboard/invalid-definition` ↔ `400 invalid_request` 故障对照行。
+- 第 8.0 节：新增「前置检查（模型路由与凭据）」，把对话配置对模型凭据的依赖写成前置条件。
+- 第 8.3 节：新增错误码映射表（message 一致、API 层统一延后 P9）。
+- 第 9 节：O1..O8 逐条标注「已修 / 延后+理由 / 未验证项」。
+- [README 故障对照](../README.md#故障对照) 与
+  [技术札记](TECH-NOTES.md#错误码映射对话侧与面板侧)：同步补映射与前置契约说明。

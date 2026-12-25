@@ -23,10 +23,15 @@ import {
   CONFIG_ERROR_CODES,
   CONFIG_PARAMETERS,
   CONFIG_TOOL_NAME,
+  ID_HINT,
+  MAX_SUMMARY_CHARS,
+  MAX_SUMMARY_LINES,
   MAX_LIST_ITEMS,
   READ_ACTIONS,
   WRITE_ACTIONS,
   createConfigTool,
+  isProbeAction,
+  renderConfig,
   stepSessionOf,
 } from '../src/lib/config-tool.js'
 import { apply, resolveConfig } from '../index.js'
@@ -347,6 +352,207 @@ test('renderConfig is a short account, never the whole payload', async (t) => {
 })
 
 /* -------------------------------------------------------------------------- *
+ * P8 O1 / O2 / O4 — bounded summary, probe envelope split, actionable id hint
+ * -------------------------------------------------------------------------- */
+
+test('the 15 actions already include a read-definition action; no describe was added', () => {
+  // `get_workflow_override` reads the raw override, `list_workflows` reads
+  // the effective workflow definition (entry + step metadata) and
+  // `list_sources` reads the redacted source definition. Definition reads
+  // already exist, so P8-A only adds the bounded summary to the render.
+  assert.equal(CONFIG_ACTIONS.length, 15)
+  assert.equal(CONFIG_ACTIONS.includes('get_workflow_override'), true)
+  assert.equal(CONFIG_ACTIONS.includes('list_workflows'), true)
+  assert.equal(CONFIG_ACTIONS.includes('list_sources'), true)
+  assert.equal(CONFIG_ACTIONS.includes('describe'), false)
+  assert.equal(CONFIG_ACTIONS.includes('describe_source'), false)
+  assert.equal(READ_ACTIONS.length, 6)
+  assert.equal(WRITE_ACTIONS.length, 9)
+})
+
+test('the success summary reports id/kind/entry, step count and probe status', async (t) => {
+  const { call, tool } = createFixture(t, {
+    probeHttpPoll: async () => ({ ok: true, status: 200, total: 3 }),
+  })
+  const created = await call('create_source', { source: VALID_POLL })
+  assert.equal(created.ok, true, JSON.stringify(created))
+  const text = tool.output.render({ action: 'create_source' }, created)[0].text
+  assert.match(text, /id: src-1/)
+  assert.match(text, /kind: http-poll/)
+  assert.equal(JSON.stringify(await call('create_workflow', { name: 'chat-flow', definition: VALID_FLOW })).includes('"ok":true'), true)
+  const flow = await call('replace_workflow', { name: 'chat-flow', definition: VALID_FLOW })
+  const flowText = tool.output.render({ action: 'replace_workflow' }, flow)[0].text
+  assert.match(flowText, /entry: verify/)
+  assert.match(flowText, /steps: 1/)
+  const probe = await call('test_source', { id: 'src-1' })
+  assert.equal(probe.ok, true)
+  const probeText = tool.output.render({ action: 'test_source' }, probe)[0].text
+  assert.match(probeText, /id: src-1/)
+  assert.match(probeText, /probe: ok/)
+})
+
+test('the summary strips entry query/fragment, omits steps contents and stays bounded', () => {
+  const data = {
+    action: 'create_workflow',
+    id: 'src-1',
+    kind: 'http-poll',
+    name: 'chat-flow',
+    entry: 'https://example.invalid/verify?token=query-secret#fragment-secret',
+    steps: ['verify', 'fix'],
+    probe: { ok: true, status: 200 },
+    items: [],
+    total: 0,
+  }
+  const text = renderConfig({}, { ok: true, data })[0].text
+  assert.match(text, /entry: https:\/\/example\.invalid\/verify/)
+  assert.equal(text.includes('query-secret'), false)
+  assert.equal(text.includes('fragment-secret'), false)
+  assert.equal(text.includes('verify, fix'), false)
+  assert.match(text, /steps: 2/)
+  assert.match(text, /probe: ok/)
+  assert.ok(text.split('\n').length <= MAX_SUMMARY_LINES)
+  assert.ok(text.length <= MAX_SUMMARY_CHARS)
+  assert.ok(text.length < 200)
+})
+
+test('every success summary stays within 8 lines and 400 characters', async (t) => {
+  const { call, tool, rawConfig, flowSpecPort } = createFixture(t, {
+    probeHttpPoll: async () => ({ ok: true, status: 200 }),
+  })
+  seedSources(rawConfig, [VALID_POLL])
+  await flowSpecPort.write('chat-flow', VALID_FLOW)
+  const calls = [
+    ['list_source_kinds', {}],
+    ['list_sources', {}],
+    ['list_workflows', {}],
+    ['get_workflow_override', { name: 'review-loop' }],
+    ['list_flows', {}],
+    ['list_events', {}],
+    ['create_source', { source: { ...VALID_POLL, id: 'src-2' } }],
+    ['update_source', { id: 'src-1', source: { label: 'Renamed' } }],
+    ['toggle_source', { id: 'src-1', enabled: false }],
+    ['test_source', { id: 'src-1' }],
+    ['set_workflow_override', { name: 'review-loop', override: { entry: 'fix' } }],
+    ['create_workflow', { name: 'new-flow', definition: { ...VALID_FLOW, name: 'new-flow' } }],
+    ['replace_workflow', { name: 'chat-flow', definition: VALID_FLOW }],
+  ]
+  for (const [action, args] of calls) {
+    const answer = await call(action, args)
+    if (answer.ok !== true) continue // destructive actions need the confirm gate
+    const text = tool.output.render({ action }, answer)[0].text
+    assert.ok(text.split('\n').length <= MAX_SUMMARY_LINES, `${action}: ${text}`)
+    assert.ok(text.length <= MAX_SUMMARY_CHARS, `${action}: ${text}`)
+    assert.equal(text.includes(SECRET), false, action)
+  }
+  // A hostile, over-long payload cannot break the bound either.
+  const hostile = renderConfig({}, { ok: true, data: {
+    action: 'x'.repeat(500),
+    id: 'y'.repeat(500),
+    kind: 'z'.repeat(500),
+    entry: 'e'.repeat(500),
+    name: 'n'.repeat(500),
+    probe: { ok: false, error: { code: 'c'.repeat(500), message: 'm'.repeat(500) } },
+  } })[0].text
+  assert.ok(hostile.split('\n').length <= MAX_SUMMARY_LINES)
+  assert.ok(hostile.length <= MAX_SUMMARY_CHARS)
+})
+
+test('isProbeAction splits test_*/probe* from ordinary writes', () => {
+  assert.equal(isProbeAction('test_source'), true)
+  assert.equal(isProbeAction('probe_source'), true)
+  assert.equal(isProbeAction('create_source'), false)
+  assert.equal(isProbeAction('list_sources'), false)
+})
+
+test('a probe-type action answers ok:false + error.code when its probe fails', async (t) => {
+  const { call, tool } = createFixture(t, {
+    probeHttpPoll: async () => ({ ok: false, error: { code: 'no-token', message: 'no gateway token available; set FLOWBOARD_TOOL_TEST_TOKEN' } }),
+  })
+  await call('create_source', { source: VALID_POLL })
+  const answer = await call('test_source', { id: 'src-1' })
+  assert.equal(answer.ok, false, JSON.stringify(answer))
+  assert.equal(answer.error.code, 'no-token')
+  // data fields are only added: the probe view is untouched.
+  assert.equal(answer.data.action, 'test_source')
+  assert.equal(answer.data.probe.error.code, 'no-token')
+  assert.equal(answer.data.probe.ok, false)
+  assert.equal(answer.path, 'probe')
+  const text = tool.output.render({ action: 'test_source' }, answer)[0].text
+  assert.match(text, /no-token/)
+  assert.match(text, /no gateway token available/)
+  const envName = process.env.FLOWBOARD_TOOL_TEST_TOKEN
+  if (envName !== undefined) assert.equal(text.includes(envName), false)
+})
+
+test('a failed probe keeps ok:true on a write action and says 已保存；探针失败 <code>', () => {
+  const before = { action: 'create_source', name: 'chat-flow', entry: 'verify', steps: ['verify'] }
+  const answer = { ok: true, data: { ...before, probe: { ok: false, error: { code: 'no-token' } } } }
+  const text = renderConfig({}, answer)[0].text
+  assert.equal(answer.ok, true)
+  assert.match(text.split('\n')[0], /^Flowboard configuration: create_source 已保存；探针失败 no-token$/)
+  assert.match(text, /steps: 1/)
+  assert.match(text, /probe: failed \(no-token\)/)
+  assert.equal(Object.keys(answer.data).includes('steps'), true)
+  // A probe-type action with the same failure is the opposite branch.
+  const probeAction = renderConfig({}, { ...answer, data: { ...answer.data, action: 'test_source' } })[0].text
+  assert.match(probeAction.split('\n')[0], /succeeded\./)
+})
+
+test('a thrown probe is reported as ok:false + probe_failed, never as a crash', async (t) => {
+  const { call } = createFixture(t, {
+    probeHttpPoll: async () => { throw new Error('probe exploded') },
+  })
+  await call('create_source', { source: VALID_POLL })
+  const answer = await call('test_source', { id: 'src-1' })
+  assert.equal(answer.ok, false)
+  assert.equal(answer.error.code, 'probe_failed')
+  assert.equal(answer.data.probe.error.code, 'probe_failed')
+})
+
+test('test_source answers a failing probe without throwing (O2)', async (t) => {
+  const { call } = createFixture(t, {
+    probeHttpPoll: async () => { throw new Error('probe exploded') },
+  })
+  await call('create_source', { source: VALID_POLL })
+  const answer = await call('test_source', { id: 'src-1' })
+  assert.equal(answer.ok, false)
+  assert.equal(answer.error.code, 'probe_failed')
+  assert.equal(answer.data.probe.ok, false)
+  assert.equal(answer.data.probe.error.code, 'probe_failed')
+})
+
+test('create_source without id answers a structured error with the panel slug hint', async (t) => {
+  const { call, rawConfig, tool } = createFixture(t)
+  const { id: _id, ...withoutId } = VALID_POLL
+  const answer = await call('create_source', { source: withoutId })
+  assert.equal(answer.ok, false)
+  assert.equal(answer.error.code, CONFIG_ERROR_CODES.INVALID_DEFINITION)
+  assert.equal(answer.path, 'id')
+  assert.match(answer.error.message, /面板会按 idPrefix \+ 名称 slug 自动生成，详见面板顶部提示/)
+  assert.equal(answer.error.message.includes(ID_HINT), true)
+  assert.equal(rawConfig.load().sources.length, 2)
+  const text = tool.output.render({ action: 'create_source' }, answer)[0].text
+  assert.match(text, /idPrefix \+ 名称 slug 自动生成/)
+  assert.ok(text.length <= MAX_SUMMARY_CHARS)
+})
+
+test('the three gates keep their semantics with the new render', async (t) => {
+  const { call, tool } = createFixture(t)
+  const step = execution({ sessionId: 'step-1', messages: [stepMessage()] })
+  const refused = await call('create_source', { source: VALID_POLL }, step)
+  assert.equal(refused.error.code, CONFIG_ERROR_CODES.STEP_SESSION)
+  assert.match(tool.output.render({}, refused)[0].text, /flowboard\/step-session/)
+
+  const confirm = await call('remove_source', { id: 'src-1' })
+  assert.equal(confirm.error.code, CONFIG_ERROR_CODES.CONFIRM_REQUIRED)
+  assert.match(tool.output.render({}, confirm)[0].text, /flowboard\/confirm-required/)
+
+  const literal = await call('create_source', { source: { ...VALID_POLL, id: 'src-2', token: SECRET } })
+  assert.equal(literal.error.code, CONFIG_ERROR_CODES.INVALID_DEFINITION)
+  assert.equal(tool.output.render({}, literal)[0].text.includes(SECRET), false)
+})
+
+/* -------------------------------------------------------------------------- *
  * Read actions
  * -------------------------------------------------------------------------- */
 
@@ -661,13 +867,14 @@ test('test_source probes read-only and scrubs a credential value', async (t) => 
   }
 })
 
-test('test_source answers a failing probe without throwing', async (t) => {
+test('test_source answers a failing probe without throwing (O2)', async (t) => {
   const { call } = createFixture(t, {
     probeHttpPoll: async () => { throw new Error('probe exploded') },
   })
   await call('create_source', { source: VALID_POLL })
   const answer = await call('test_source', { id: 'src-1' })
-  assert.equal(answer.ok, true)
+  assert.equal(answer.ok, false)
+  assert.equal(answer.error.code, 'probe_failed')
   assert.equal(answer.data.probe.ok, false)
   assert.equal(answer.data.probe.error.code, 'probe_failed')
 })
