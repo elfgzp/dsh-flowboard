@@ -167,6 +167,9 @@ curl -X POST http://127.0.0.1:<port>/flowboard/ingest \
 - [ADR 0006](docs/adr/0006-retry-semantics.md) — 重试的语义
 - [ADR 0007](docs/adr/0007-source-kind-registry.md) — 来源类型注册表与公开 SDK
 - [ADR 0008](docs/adr/0008-workflow-engine-veto.md) — 为什么否决把 DSH 自带 `workflowEngine` 融入插件（含 [spike 实测](docs/spike-workflow-engine.md)）
+- [ADR 0009](docs/adr/0009-user-authored-flows.md) — 用户自建完整流程的第三条通道与封闭字段集校验
+- [ADR 0010](docs/adr/0010-conversational-config-surface.md) — 对话式配置面：一个工具，而不是一套新端点
+- [flowboard-config 技能](skills/flowboard-config/SKILL.md) — 用对话接入来源、定制与新建工作流
 - [CONTEXT.md](docs/CONTEXT.md) — 术语表
 - [使用说明](docs/USER-GUIDE.md) — 安装前置、面板截图导览、工作流选择与覆盖热重载、故障对照
 - [技术札记](docs/TECH-NOTES.md) — 在真实宿主上实测出的契约与可复制命令

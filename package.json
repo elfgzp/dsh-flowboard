@@ -38,7 +38,8 @@
     "LICENSE",
     "src/",
     "flows/",
-    "docs/"
+    "docs/",
+    "skills/"
   ],
   "engines": {
     "node": "^22.19.0 || >=24.0.0",
