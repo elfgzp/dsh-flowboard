@@ -77,6 +77,17 @@ window.__ModuleLoader__.load({
     const EVENT_LIMIT = 200
 
     /**
+     * The prefix of every control's `id` and `name`.
+     *
+     * A form control without an id or a name is announced without a label by
+     * assistive technology and is ignored by browser autofill. The panel
+     * builds both from one prefix plus the field name, so they are stable
+     * across polls and unique within the open form.
+     * @type {string}
+     */
+    const CONTROL_PREFIX = 'flowboard'
+
+    /**
      * The tab ids, in the order the tab bar shows them.
      * @type {string[]}
      */
@@ -157,6 +168,7 @@ window.__ModuleLoader__.load({
         'source.builtinNote': '内置来源只能改名和开关。',
         'source.removeBuiltin': '内置来源不可删除',
         'source.applyHint': '保存后立即生效，不需要重启 DSH。',
+        'source.idPrefixHint': '标识由来源类型自动生成（{id}）。',
         'form.id': '标识',
         'form.label': '名称',
         'form.enabled': '启用',
@@ -261,6 +273,9 @@ window.__ModuleLoader__.load({
         'flow.retryCode.unknown_flow': '没有流程带这个 id。',
         'flow.retryCode.forbidden': '只有本机 owner 可以重试流程。',
         'flow.causeBadge': '失败归因：{cause}',
+        'flow.modelNotReady': '模型未就绪：没有可用的模型 provider 时，会话不会产出结构化回执，因此常出现 report_missing。请先在下方设置模型，再重试。',
+        'flow.modelSettings': '去设置模型',
+        'flow.modelSettingsHint': '在「设置 → 模型」配置 provider 凭据或选择模型后，回到运行中点「重试」。',
         'flow.pending.heading': '待处理通知',
         'flow.pending.intro': '下面这些流程正在等待人工。重试会重新执行当前步骤。',
         'flow.pending.empty': '没有等待人工的流程。',
@@ -356,6 +371,7 @@ window.__ModuleLoader__.load({
         'source.builtinNote': 'A built-in source can only be renamed and switched.',
         'source.removeBuiltin': 'A built-in source cannot be removed',
         'source.applyHint': 'A saved source takes effect right away; no DSH restart is needed.',
+        'source.idPrefixHint': 'The id is generated from the source kind ({id}).',
         'form.id': 'Id',
         'form.label': 'Label',
         'form.enabled': 'Enabled',
@@ -460,6 +476,9 @@ window.__ModuleLoader__.load({
         'flow.retryCode.unknown_flow': 'No flow carries this id.',
         'flow.retryCode.forbidden': 'Only the owner of this host may retry a flow.',
         'flow.causeBadge': 'Failure cause: {cause}',
+        'flow.modelNotReady': 'Model not ready: without an available model provider a session cannot produce a structured receipt, so report_missing is common. Set up a model below, then retry.',
+        'flow.modelSettings': 'Set up a model',
+        'flow.modelSettingsHint': 'Configure a provider credential or pick a model under Settings → Models, then come back to Running and click Retry.',
         'flow.pending.heading': 'Pending notifications',
         'flow.pending.intro': 'These flows are waiting for a human. Retrying runs the current step again.',
         'flow.pending.empty': 'Nothing is waiting for a human.',
@@ -678,6 +697,25 @@ window.__ModuleLoader__.load({
     function readString(value) {
       if (typeof value !== 'string') return ''
       return value.trim()
+    }
+
+    /**
+     * Build the `id` and `name` of one form control.
+     *
+     * A field name may carry a path (`condition.path`); both attributes are
+     * slugged so the DOM id stays a plain, stable token while `name` keeps
+     * the field's own spelling for autofill and a11y tooling.
+     *
+     * @param {string} scope - the form the control belongs to
+     * @param {string} field - the field name
+     * @returns {{ id: string, name: string }} the attributes
+     */
+    function controlIdentity(scope, field) {
+      const slug = String(field).replace(/[^A-Za-z0-9._-]+/g, '-')
+      return {
+        id: `${CONTROL_PREFIX}-${scope}-${slug}`,
+        name: `${CONTROL_PREFIX}.${scope}.${field}`,
+      }
     }
 
     /**
@@ -980,6 +1018,47 @@ window.__ModuleLoader__.load({
     ])
 
     /**
+     * Read the localized label of one registered kind.
+     *
+     * The registry answers `label: { zh, en }`. The panel does not hold a
+     * table of platform-specific kinds: a kind without a label is shown
+     * under its own id, never under a raw translation key.
+     *
+     * @param {object} entry - one entry of `GET /source-kinds`
+     * @returns {string} the readable label
+     */
+    function kindLabelOf(entry) {
+      if (entry === null || entry === undefined) return ''
+      const label = entry.label
+      if (label !== null && typeof label === 'object') {
+        const localized = label[ctxLocale()] ?? label.en
+        if (typeof localized === 'string' && localized !== '') return localized
+      }
+      return typeof entry.kind === 'string' ? entry.kind : ''
+    }
+
+    /**
+     * Read the label a field descriptor carries.
+     *
+     * A registered kind may declare `label` as a literal string or as a
+     * `{ zh, en }` map. A descriptor with neither falls back to the field
+     * name — which is always readable — and never to `kind.<kind>.<field>`,
+     * a key no dictionary owns.
+     *
+     * @param {object} field - the field descriptor
+     * @returns {string} the label text
+     */
+    function fieldLabelOf(field) {
+      const label = field.label
+      if (typeof label === 'string' && label !== '') return label
+      if (label !== null && typeof label === 'object') {
+        const localized = label[ctxLocale()] ?? label.en
+        if (typeof localized === 'string' && localized !== '') return localized
+      }
+      return typeof field.name === 'string' ? field.name : ''
+    }
+
+    /**
      * The field table of one source kind.
      *
      * @param {string} kind - the source kind
@@ -990,16 +1069,14 @@ window.__ModuleLoader__.load({
       if (kind === FS_WATCH_KIND) return FS_WATCH_SOURCE_FIELDS
       const registered = registeredKinds.find((entry) => entry.kind === kind)
       if (registered !== undefined) {
-        const base = [
-          { name: 'label', type: 'text', labelKey: 'source.label' },
-          { name: 'enabled', type: 'boolean', labelKey: 'source.enabled' },
-        ]
         return [
-          ...base,
+          ...COMMON_SOURCE_FIELDS,
           ...(Array.isArray(registered.clientFields) ? registered.clientFields : []).map((field) => ({
             ...field,
-            labelKey: field.labelKey ?? `kind.${kind}.${field.name}`,
-            label: field.label ?? field.name,
+            // `workflow` is a picker over GET /workflows for every kind,
+            // including kinds registered by an installed bundle.
+            type: field.name === 'workflow' ? 'workflow' : field.type,
+            label: fieldLabelOf(field),
           })),
         ]
       }
@@ -1017,6 +1094,22 @@ window.__ModuleLoader__.load({
      */
     function isUserSourceKind(kind) {
       return USER_SOURCE_KINDS.includes(kind) || registeredKinds.some((entry) => entry.kind === kind)
+    }
+
+    /**
+     * Readable title of one source kind.
+     *
+     * Built-ins have their wording in the dictionary; registered kinds carry
+     * their own label. A translation key is never shown as a kind title.
+     *
+     * @param {string} kind - the source kind
+     * @param {Function} t - the translate function
+     * @returns {string} the title
+     */
+    function sourceKindLabel(kind, t) {
+      if (USER_SOURCE_KINDS.includes(kind)) return t(`source.kind.${kind}`)
+      const entry = registeredKinds.find((candidate) => candidate.kind === kind)
+      return entry === undefined ? (kind === '' ? t('unknown') : kind) : kindLabelOf(entry)
     }
 
     /**
@@ -1457,21 +1550,24 @@ window.__ModuleLoader__.load({
         const name = field.name
         const value = readFormValue(props.state, name)
         const onChange = (event) => props.onChange(name, event.target.value)
+        const identity = controlIdentity('source', name)
+        const labelText = field.label ?? t(field.labelKey ?? '')
 
         if (field.type === 'boolean') {
           return h(
             'label',
             { key: name, style: { ...S.field, ...S.inlineCheck } },
             h('input', {
+              ...identity,
               type: 'checkbox',
               checked: value === 'true',
               onChange: (event) => props.onChange(name, event.target.checked ? 'true' : 'false'),
             }),
-            h('span', { style: S.label }, t(field.labelKey)),
+            h('label', { htmlFor: identity.id, style: S.label }, labelText),
           )
         }
 
-        const label = h('span', { style: S.label }, field.label ?? t(field.labelKey))
+        const label = h('label', { htmlFor: identity.id, style: S.label }, labelText)
         if (field.type === 'select') {
           return h(
             'label',
@@ -1479,7 +1575,7 @@ window.__ModuleLoader__.load({
             label,
             h(
               'select',
-              { value, style: S.input, onChange },
+              { ...identity, value, style: S.input, onChange },
               (field.options ?? []).map((option) =>
                 h('option', { key: option, value: option }, option),
               ),
@@ -1503,7 +1599,7 @@ window.__ModuleLoader__.load({
             'label',
             { key: name, style: S.field },
             label,
-            h('select', { value, style: S.input, onChange }, options),
+            h('select', { ...identity, value, style: S.input, onChange }, options),
             h('span', { style: S.subtle }, t('form.workflowHint')),
           )
         }
@@ -1513,6 +1609,7 @@ window.__ModuleLoader__.load({
             { key: name, style: S.field },
             label,
             h('input', {
+              ...identity,
               type: 'number',
               value,
               style: S.input,
@@ -1525,6 +1622,7 @@ window.__ModuleLoader__.load({
           { key: name, style: S.field },
           label,
           h('input', {
+            ...identity,
             type: 'text',
             value,
             style: S.input,
@@ -1554,10 +1652,11 @@ window.__ModuleLoader__.load({
           { style: { display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'baseline' } },
           h('span', { style: S.label }, t('source.kind')),
           editing
-            ? h('span', { style: S.badge }, t(`source.kind.${props.kind}`))
+            ? h('span', { style: S.badge }, sourceKindLabel(props.kind, t))
             : h(
                 'select',
                 {
+                  ...controlIdentity('source', 'kind'),
                   value: props.kind,
                   style: S.input,
                   onChange: (event) => props.onKind(event.target.value),
@@ -1572,8 +1671,7 @@ window.__ModuleLoader__.load({
                     .filter((entry) => !USER_SOURCE_KINDS.includes(entry.kind))
                     .map((entry) => ({
                       kind: entry.kind,
-                      title:
-                        (entry.label && (entry.label[ctxLocale()] ?? entry.label.en)) || entry.kind,
+                      title: kindLabelOf(entry),
                     })),
                 ].map((entry) =>
                   h('option', { key: entry.kind, value: entry.kind }, entry.title),
@@ -1581,6 +1679,9 @@ window.__ModuleLoader__.load({
               ),
           editing ? h('span', { style: { ...S.mono, fontSize: 11 } }, props.id) : null,
         ),
+        props.id === '' && props.kind !== ''
+          ? h('p', { style: S.subtle }, t('source.idPrefixHint', { id: sourceIdOf('', props.kind) }))
+          : null,
         props.kind === '' ? h('p', { style: S.subtle }, t('source.kindPick')) : null,
         h('div', { style: S.formGrid }, fields.map(control)),
         h('p', { style: S.subtle }, t('source.applyHint')),
@@ -1590,6 +1691,8 @@ window.__ModuleLoader__.load({
           h(
             'button',
             {
+              id: 'flowboard-source-save',
+              name: 'flowboard.source.save',
               type: 'submit',
               style: props.busy ? { ...S.buttonPrimary, ...S.buttonDisabled } : S.buttonPrimary,
               disabled: props.busy,
@@ -1598,7 +1701,13 @@ window.__ModuleLoader__.load({
           ),
           h(
             'button',
-            { type: 'button', style: S.button, onClick: props.onCancel },
+            {
+              id: 'flowboard-source-cancel',
+              name: 'flowboard.source.cancel',
+              type: 'button',
+              style: S.button,
+              onClick: props.onCancel,
+            },
             t('source.cancel'),
           ),
         ),
@@ -1700,12 +1809,14 @@ window.__ModuleLoader__.load({
 
       const field = (name, labelKey, placeholderKey, options) => {
         const onChange = (event) => change(name, event.target.value)
+        const identity = controlIdentity('trigger', name)
         return h(
           'label',
           { key: name, style: S.field },
-          h('span', { style: S.label }, t(labelKey)),
+          h('label', { htmlFor: identity.id, style: S.label }, t(labelKey)),
           options === undefined
             ? h('input', {
+                ...identity,
                 type: 'text',
                 value: form[name],
                 placeholder: placeholderKey === undefined ? '' : t(placeholderKey),
@@ -1714,7 +1825,7 @@ window.__ModuleLoader__.load({
               })
             : h(
                 'select',
-                { value: form[name], style: S.input, onChange },
+                { ...identity, value: form[name], style: S.input, onChange },
                 h('option', { value: '' }, t('trigger.workflowDefault')),
                 options.map((name2) => h('option', { key: name2, value: name2 }, name2)),
               ),
@@ -1879,7 +1990,7 @@ window.__ModuleLoader__.load({
             }),
         h(
           'form',
-          { style: { ...S.card, gap: 10 }, onSubmit: (event) => { void submit(event) } },
+          { id: 'flowboard-trigger-form', style: { ...S.card, gap: 10 }, onSubmit: (event) => { void submit(event) } },
           h('strong', { style: { fontSize: 13 } }, t('trigger.heading')),
           h('p', { style: S.subtle }, t('trigger.intro')),
           h(
@@ -2069,9 +2180,11 @@ window.__ModuleLoader__.load({
      * @param {Record<string, string>} props.causes - failure causes by flow id
      * @param {Record<string, object>} props.deliveries - the Delivery records by flow id
      * @param {string} props.retrying - the flow id whose retry runs, empty when none does
+     * @param {boolean} props.modelSettingsTried - whether the model-settings hint was clicked without a shell
      * @param {Function} props.onRetry - the retry runner
      * @param {Function} props.onOpen - the session opener
      * @param {Function} props.onFilterEvents - the event filter picker
+     * @param {Function} props.onModelSettings - the model-settings opener
      * @param {string} props.notice - the last action notice
      * @param {Function} props.t - the translate function
      * @returns {object} the tab element
@@ -2108,6 +2221,8 @@ window.__ModuleLoader__.load({
         return h(
           'button',
           {
+            id: `flowboard-flow-retry-${id}`,
+            name: `flowboard.flow.retry.${id}`,
             type: 'button',
             style: retryable && !busy ? S.button : { ...S.button, ...S.buttonDisabled },
             disabled: !retryable || busy,
@@ -2122,6 +2237,44 @@ window.__ModuleLoader__.load({
       }
 
       /**
+       * Render the model-not-ready supplement of one report_missing cause.
+       *
+       * `report_missing` stays exactly what the ledger recorded: this is
+       * only an explanation beside the cause, so the errorCause semantics
+       * do not change. A missing model provider is the common reason a
+       * native session ends without a structured receipt.
+       *
+       * @param {string} cause - the failure cause
+       * @returns {object | null} the hint element, or null for other causes
+       */
+      function modelHint(cause) {
+        if (cause !== 'report_missing') return null
+        return h(
+          'div',
+          {
+            key: 'model-hint',
+            id: 'flowboard-model-hint',
+            style: { ...S.card, gap: 6, background: 'var(--dsw-alias-bg-layer-2)' },
+          },
+          h('p', { style: S.notice }, t('flow.modelNotReady')),
+          h(
+            'button',
+            {
+              id: 'flowboard-model-settings',
+              name: 'flowboard.modelSettings',
+              type: 'button',
+              style: S.buttonPrimary,
+              onClick: () => props.onModelSettings(),
+            },
+            t('flow.modelSettings'),
+          ),
+          props.modelSettingsTried
+            ? h('p', { style: S.subtle }, t('flow.modelSettingsHint'))
+            : null,
+        )
+      }
+
+      /**
        * Render the pending notifications section.
        *
        * @returns {object} the section element
@@ -2132,6 +2285,9 @@ window.__ModuleLoader__.load({
           { style: { ...S.card, gap: 8 } },
           h('strong', { style: { fontSize: 13 } }, t('flow.pending.heading')),
           h('p', { style: S.subtle }, t('flow.pending.intro')),
+          waiting.some((flow) => readString(props.causes[text(flow.id, '')]) === 'report_missing')
+            ? modelHint('report_missing')
+            : null,
           waiting.length === 0
             ? h('p', { style: S.notice }, t('flow.pending.empty'))
             : waiting.map((flow) => {
@@ -2204,6 +2360,7 @@ window.__ModuleLoader__.load({
           'div',
           { style: S.list },
           pendingSection(),
+          props.notice === '' ? null : h('p', { style: S.notice }, props.notice),
           h('p', { style: S.notice }, props.state.status === 'loading' ? t('loading') : t('empty')),
         )
       }
@@ -2232,11 +2389,15 @@ window.__ModuleLoader__.load({
               h(
                 'button',
                 {
+                  id: `flowboard-flow-open-${id}`,
+                  name: `flowboard.flow.open.${id}`,
                   type: 'button',
                   style: sessionId === '' ? { ...S.button, ...S.buttonDisabled } : S.button,
                   disabled: sessionId === '',
                   title: sessionId === '' ? t('flow.sessionPending') : t('flow.open'),
-                  onClick: () => props.onOpen(sessionId),
+                  onClick: () => {
+                    if (sessionId !== '') props.onOpen(sessionId)
+                  },
                 },
                 sessionId === '' ? t('flow.sessionPending') : t('flow.open'),
               ),
@@ -2244,6 +2405,8 @@ window.__ModuleLoader__.load({
               h(
                 'button',
                 {
+                  id: `flowboard-flow-events-${id}`,
+                  name: `flowboard.flow.events.${id}`,
                   type: 'button',
                   style: S.button,
                   onClick: () => props.onFilterEvents(id),
@@ -2316,6 +2479,7 @@ window.__ModuleLoader__.load({
                     )
                   }),
                 ),
+            modelHint(cause),
           )
         }),
       )
@@ -2340,6 +2504,7 @@ window.__ModuleLoader__.load({
     function EventsTab(props) {
       const t = props.t
       const events = asList(props.state.data)
+      const filterIdentity = controlIdentity('events', 'filter')
       return h(
         'div',
         { style: S.list },
@@ -2349,8 +2514,9 @@ window.__ModuleLoader__.load({
           h(
             'label',
             { style: { ...S.field, flex: '1 1 220px' } },
-            h('span', { style: S.label }, t('events.filter')),
+            h('label', { htmlFor: filterIdentity.id, style: S.label }, t('events.filter')),
             h('input', {
+              ...filterIdentity,
               type: 'text',
               value: props.filter,
               placeholder: t('events.filterPlaceholder'),
@@ -2369,6 +2535,7 @@ window.__ModuleLoader__.load({
             'label',
             { style: { ...S.row, fontSize: 12 } },
             h('input', {
+              ...controlIdentity('events', 'autoScroll'),
               type: 'checkbox',
               checked: props.autoScroll,
               onChange: (event) => props.onAutoScroll(event.target.checked),
@@ -2469,6 +2636,7 @@ window.__ModuleLoader__.load({
      */
     function FlowboardPanel(props) {
       const t = typeof props.t === 'function' ? props.t : (key, params) => fallbackTranslate(key, params)
+      const [modelSettingsTried, setModelSettingsTried] = React.useState(false)
 
       const [tab, setTab] = React.useState('sources')
       const [sources, setSources] = React.useState({ status: 'loading', data: [], error: '' })
@@ -2957,6 +3125,16 @@ window.__ModuleLoader__.load({
         setAutoScroll(atBottom)
       }
 
+      /**
+       * Open the host's model settings from the model-not-ready hint.
+       *
+       * @returns {void}
+       */
+      function goToModelSettings() {
+        const opened = openModelSettings()
+        setModelSettingsTried(!opened)
+      }
+
       let content
       if (tab === 'sources') {
         content = h(SourcesTab, {
@@ -2993,10 +3171,12 @@ window.__ModuleLoader__.load({
           deliveries,
           retrying,
           failedFlows,
+          modelSettingsTried,
           notice: flowNotice,
           onRetry: (id) => { void retryFlow(id) },
           onOpen: openSession,
           onFilterEvents: filterEvents,
+          onModelSettings: goToModelSettings,
           t,
         })
       } else {
@@ -3045,6 +3225,55 @@ window.__ModuleLoader__.load({
       if (params === undefined) return template
       return template.replace(/\{(\w+)\}/g, (match, name) =>
         name in params ? String(params[name]) : match)
+    }
+
+    /**
+     * Open the host's model settings from a panel hint.
+     *
+     * The settings shell owns a `settings.open` shortcut command and a
+     * Models section registered under the id `models`. The panel does not
+     * import the shell: it asks the host's shortcut service for the command's
+     * effective binding, then opens the modal through the shell's trigger and
+     * selects the Models row. Both steps are best-effort — when the shell is
+     * absent the hint still reads as plain guidance.
+     *
+     * @returns {boolean} whether the settings trigger was found
+     */
+    function openModelSettings() {
+      try {
+        const doc = globalThis.document
+        if (doc === undefined || doc === null || typeof doc.querySelector !== 'function') return false
+        const shortcuts = hostCtx !== null && typeof hostCtx.get === 'function' ? hostCtx.get('shortcuts') : undefined
+        const catalog = shortcuts !== null && shortcuts !== undefined && typeof shortcuts.catalog?.getSnapshot === 'function'
+          ? shortcuts.catalog.getSnapshot()
+          : []
+        const command = Array.isArray(catalog) ? catalog.find((row) => row?.id === 'settings.open') : undefined
+        // The trigger sits in the sidebar's settings row; its aria-keyshortcuts
+        // attribute is derived from the same command's binding catalog.
+        const trigger = doc.querySelector('button[aria-haspopup="dialog"][aria-keyshortcuts]')
+        if (trigger === null || typeof trigger.click !== 'function') return false
+        trigger.click()
+        const modal = doc.querySelector('[data-shortcut-modal="settings"]')
+        if (modal !== null && typeof modal.querySelectorAll === 'function') {
+          const rows = modal.querySelectorAll('nav button')
+          const commandLabel = typeof command?.label === 'string' ? command.label : ''
+          const models = Array.from(rows).find((row) => {
+            const label = typeof row.textContent === 'string' ? row.textContent : ''
+            return label !== '' && commandLabel !== '' && label.includes(commandLabel)
+          })
+          if (models !== undefined && typeof models.click === 'function') {
+            models.click()
+          } else if (command === undefined && rows.length > 1 && typeof rows[1].click === 'function') {
+            // The models section is the second row of the shipped shell;
+            // its label is localized, so fall back to row position only
+            // when the catalog did not name the command.
+            rows[1].click()
+          }
+        }
+        return true
+      } catch {
+        return false
+      }
     }
 
     /* ------------------------------------------------------------------ *

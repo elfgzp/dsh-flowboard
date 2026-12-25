@@ -614,6 +614,134 @@ test('GET /flows falls back to the store when the executor hides the records', a
   assert.equal(body.data[0].status, 'done')
 })
 
+/**
+ * The flow record of a running flow: the ledger never carries `sessionId`.
+ *
+ * @param {object} [overrides] - the fields to replace
+ * @returns {object} the flow record
+ */
+function runningFlowRecord(overrides = {}) {
+  return {
+    id: 'flow-7',
+    subject: { kind: 'ticket', id: 'T-7' },
+    workflow: 'review-loop',
+    status: 'running',
+    currentStep: 'review',
+    round: 2,
+    updatedAt: 1_700_000_000_000,
+    steps: { review: { runs: 1 } },
+    ...overrides,
+  }
+}
+
+/**
+ * Build the fixture of the GET /flows session-binding tests.
+ *
+ * @param {object} pendingRuns - the ledger's pending runs
+ * @param {object} [recordOverrides] - the fields to replace on the flow record
+ * @returns {object} the fixture with the flow executor
+ */
+function flowsWithRuns(pendingRuns, recordOverrides = {}) {
+  const executor = fakeExecutor({ flowRecords: [runningFlowRecord(recordOverrides)] })
+  return { ...createFixture({ executor, store: { state: { flows: {}, pendingRuns } } }), executor }
+}
+
+test('GET /flows carries the session of the current round pending run', async () => {
+  const { api, call } = flowsWithRuns({
+    'fb-aaaaaaaaaaaaaaaa': {
+      flowId: 'flow-7',
+      step: 'review',
+      round: 1,
+      sessionId: 'session-old',
+    },
+    'fb-bbbbbbbbbbbbbbbb': {
+      flowId: 'flow-7',
+      step: 'review',
+      round: 2,
+      sessionId: null,
+      startedAt: 1_700_000_000_000,
+    },
+    'fb-cccccccccccccccc': {
+      flowId: 'flow-7',
+      step: 'review',
+      round: 2,
+      sessionId: 'session-2',
+      startedAt: 1_700_000_000_001,
+    },
+    'fb-dddddddddddddddd': {
+      flowId: 'flow-8',
+      step: 'review',
+      round: 2,
+      sessionId: 'session-other-flow',
+    },
+  })
+
+  const response = await call(api, fakeRequest('GET', `${API_PREFIX}/flows`))
+
+  const body = response.json()
+  assert.equal(body.ok, true)
+  assert.equal(body.data.length, 1)
+  assert.equal(body.data[0].sessionId, 'session-2')
+  assert.deepEqual(body.data[0], {
+    ...runningFlowRecord(),
+    sessionId: 'session-2',
+  })
+})
+
+test('GET /flows omits the session when the current round run has none yet', async () => {
+  const { api, call } = flowsWithRuns({
+    'fb-aaaaaaaaaaaaaaaa': {
+      flowId: 'flow-7',
+      step: 'review',
+      round: 1,
+      sessionId: 'session-old',
+    },
+    'fb-bbbbbbbbbbbbbbbb': {
+      flowId: 'flow-7',
+      step: 'review',
+      round: 2,
+      sessionId: null,
+      startedAt: 1_700_000_000_000,
+    },
+  })
+
+  const response = await call(api, fakeRequest('GET', `${API_PREFIX}/flows`))
+
+  const body = response.json()
+  assert.equal(body.data.length, 1)
+  assert.equal(body.data[0].sessionId, undefined)
+  assert.equal(Object.hasOwn(body.data[0], 'sessionId'), false)
+  assert.equal(response.body.includes('session-old'), false)
+})
+
+test('GET /flows ignores the session of a superseded old round', async () => {
+  const { api, call } = flowsWithRuns({
+    'fb-aaaaaaaaaaaaaaaa': {
+      flowId: 'flow-7',
+      step: 'review',
+      round: 1,
+      sessionId: 'session-old',
+      superseded: true,
+      supersededAtRound: 2,
+    },
+    'fb-bbbbbbbbbbbbbbbb': {
+      flowId: 'flow-7',
+      step: 'review',
+      round: 2,
+      sessionId: null,
+      startedAt: 1_700_000_000_001,
+    },
+  })
+
+  const response = await call(api, fakeRequest('GET', `${API_PREFIX}/flows`))
+
+  const body = response.json()
+  assert.equal(body.data.length, 1)
+  assert.equal(body.data[0].sessionId, undefined)
+  assert.equal(Object.hasOwn(body.data[0], 'sessionId'), false)
+  assert.equal(response.body.includes('session-old'), false)
+})
+
 /* -------------------------------------------------------------------------- *
  * POST /flows/:id/retry
  * -------------------------------------------------------------------------- */

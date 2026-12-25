@@ -541,10 +541,18 @@ function toWorkflowView(spec, error) {
 /**
  * Render one flow record as the panel's flow view.
  *
+ * A flow record does not carry the live session: the host binds a run token
+ * to its native session *after* the step was dispatched, and writes the id
+ * only into `pendingRuns[token].sessionId`. The panel therefore gets the id
+ * from the run of this flow's current round that has not been superseded.
+ * A record's own `sessionId` is only used when no pending-run ledger was
+ * handed in, so a session from an earlier round never leaks into the view.
+ *
  * @param {object} record - the flow record from the ledger
+ * @param {unknown} [pendingRuns] - the ledger's pending runs, keyed by run token
  * @returns {object} the flow view
  */
-function toFlowView(record) {
+function toFlowView(record, pendingRuns) {
   const subject = isPlainObject(record?.subject)
     ? { kind: readString(record.subject.kind) ?? null, id: readString(record.subject.id) ?? null }
     : null
@@ -558,9 +566,41 @@ function toFlowView(record) {
     updatedAt: typeof record?.updatedAt === 'number' ? record.updatedAt : null,
     steps: isPlainObject(record?.steps) ? record.steps : {},
   }
-  const sessionId = readString(record?.sessionId)
+  const sessionId = isPlainObject(pendingRuns)
+    ? currentRoundSessionId(record, pendingRuns)
+    : readString(record?.sessionId)
   if (sessionId !== undefined) view.sessionId = sessionId
   return view
+}
+
+/**
+ * Find the native session of the flow's current round.
+ *
+ * A run belongs to the current round when its `flowId` matches, its `round`
+ * matches the record's round, and it was not superseded by a retry. Runs
+ * without a round are read as round 1, the round a flow is opened in. A run
+ * with a session is preferred over one that has not been bound yet, so a
+ * half-bound ledger still answers with the session the panel can open.
+ *
+ * @param {object} record - the flow record from the ledger
+ * @param {unknown} pendingRuns - the ledger's pending runs, keyed by run token
+ * @returns {string | undefined} the session id, or undefined when there is none
+ */
+function currentRoundSessionId(record, pendingRuns) {
+  if (!isPlainObject(pendingRuns)) return undefined
+  const flowId = readString(record?.id)
+  if (flowId === undefined) return undefined
+  const round = typeof record?.round === 'number' ? record.round : 1
+  for (const entry of Object.values(pendingRuns)) {
+    if (!isPlainObject(entry)) continue
+    if (entry.superseded === true) continue
+    if (readString(entry.flowId) !== flowId) continue
+    const entryRound = typeof entry.round === 'number' ? entry.round : 1
+    if (entryRound !== round) continue
+    const sessionId = readString(entry.sessionId)
+    if (sessionId !== undefined) return sessionId
+  }
+  return undefined
 }
 
 /**
@@ -1638,6 +1678,10 @@ export function createRoutes(deps = {}) {
    * store is the fallback, so the endpoint still answers when the executor
    * does not expose them.
    *
+   * The session id comes from the ledger's `pendingRuns`, not from the flow
+   * record: the host writes it there when it binds the run token of the
+   * current round to a native session.
+   *
    * @param {object} response - the outbound response
    * @returns {void}
    */
@@ -1650,7 +1694,8 @@ export function createRoutes(deps = {}) {
       const flows = store?.state?.flows
       records = isPlainObject(flows) ? Object.values(flows) : []
     }
-    const views = records.filter(isPlainObject).map(toFlowView)
+    const pendingRuns = store?.state?.pendingRuns
+    const views = records.filter(isPlainObject).map((record) => toFlowView(record, pendingRuns))
     respondOk(response, views)
   }
 
