@@ -46,8 +46,11 @@
  *
  * ## Boundaries
  *
- * - **No file reads.** Every byte comes from the injected `store`, `audit`,
- *   `flows`, `sources` or `executor`.
+ * - **No flow-file reads or writes in a handler.** Every workflow view comes
+ *   from the injected `flows` or `executor`; the one exception is the user
+ *   override directory, which is read and written through the injected
+ *   {@link createFlowOverrideStore} (see `deps.flowOverrides`). The system
+ *   flow directory is never a write target.
  * - **No SSE.** Every response is a complete, finite body.
  * - **No session creation.** The executor owns that transaction; the route
  *   layer hands it a normalized event and reports what came back.
@@ -66,9 +69,18 @@
  * @module dsh-flowboard/src/lib/routes
  */
 
+import fs from 'node:fs'
 import os from 'node:os'
 import pathModule from 'node:path'
 
+import {
+  applyFlowOverride,
+  createFlowOverrideStore,
+  defaultUserFlowsDir,
+  validateFlowSpec,
+  FLOW_NAME_PATTERN,
+  OVERRIDE_FIELDS,
+} from './flows.js'
 import {
   EventValidationError,
   LOOPBACK_SOURCE_ID,
@@ -124,6 +136,8 @@ export const API_ENDPOINTS = Object.freeze([
   { method: 'GET', path: '/sources', id: 'listSources' },
   { method: 'POST', path: '/sources/:id/toggle', id: 'toggleSource' },
   { method: 'GET', path: '/workflows', id: 'listWorkflows' },
+  { method: 'GET', path: '/workflows/:name/override', id: 'getWorkflowOverride' },
+  { method: 'PUT', path: '/workflows/:name/override', id: 'putWorkflowOverride' },
   { method: 'GET', path: '/flows', id: 'listFlows' },
   { method: 'POST', path: '/flows/:id/retry', id: 'retryFlow' },
   { method: 'GET', path: '/events', id: 'listEvents' },
@@ -602,6 +616,9 @@ function parseLimit(raw) {
  * @param {string} [deps.sourcesConfigDir] - the directory the sources configuration lives in; used when no store is handed in
  * @param {(source: object) => Promise<object>} [deps.probeHttpPoll] - the read-only probe of an `http-poll` source (P2-2)
  * @param {(source: object) => Promise<object>} [deps.probeFsWatch] - the read-only probe of an `fs-watch` source (P2-3)
+ * @param {object} [deps.flowOverrides] - the user override directory port; see `createFlowOverrideStore`
+ * @param {string} [deps.userFlowsDir] - the user override directory, used when no port is handed in
+ * @param {() => object} [deps.reloadFlows] - optional callback after a successful override write
  * @returns {{ routes: object[], dispose: () => void }} the registered routes and their disposer
  */
 export function createRoutes(deps = {}) {
@@ -635,6 +652,24 @@ export function createRoutes(deps = {}) {
       return createSourcesConfigStore(deps.sourcesConfigDir)
     }
     return null
+  }
+
+  /**
+   * The user override directory port.
+   *
+   * A port handed in directly wins; otherwise a configured directory is used;
+   * otherwise the default `$DSH_HOME/config/flowboard/user-flows`. The port
+   * only ever writes inside that directory, never into the system flow
+   * directory that `flows` was loaded from.
+   *
+   * @returns {object} the port
+   */
+  function resolveFlowOverrides() {
+    if (isPlainObject(deps.flowOverrides) && typeof deps.flowOverrides.read === 'function') {
+      return deps.flowOverrides
+    }
+    const configured = readString(deps.userFlowsDir)
+    return createFlowOverrideStore(configured ?? defaultUserFlowsDir())
   }
 
   if (!isPlainObject(executor) || typeof executor.handleEvent !== 'function') {
@@ -1420,6 +1455,183 @@ export function createRoutes(deps = {}) {
   }
 
   /**
+   * Find the system definition behind one workflow name.
+   *
+   * `flows` may hold the *effective* specs (system + override merged), so the
+   * baseline for a PUT is reconstructed from the system file whenever it is
+   * available: an override must be checked against the un-overridden
+   * definition. A spec without a usable system file falls back to the
+   * injected spec itself, which is what the P1 fixtures hand in.
+   *
+   * @param {string} name - the workflow name
+   * @param {object} spec - the injected effective spec
+   * @returns {{ ok: true, spec: object } | { ok: false, message: string }} the baseline
+   */
+  function systemSpecOf(name, spec) {
+    const file = readString(spec?.file)
+    if (file !== undefined) {
+      let text
+      try {
+        text = fs.readFileSync(file, 'utf8')
+      } catch (error) {
+        return { ok: false, message: `system workflow file could not be read: ${error instanceof Error ? error.message : String(error)}` }
+      }
+      let raw
+      try {
+        raw = JSON.parse(text)
+      } catch (error) {
+        return { ok: false, message: `system workflow file is not valid JSON: ${error instanceof Error ? error.message : String(error)}` }
+      }
+      const validated = validateFlowSpec(raw, { source: 'system', file })
+      if (!validated.ok || validated.spec === null) {
+        return { ok: false, message: `system workflow "${name}" is not usable: ${validated.errors.map((entry) => entry.message).join('; ')}` }
+      }
+      return { ok: true, spec: validated.spec }
+    }
+    return { ok: true, spec }
+  }
+
+  /**
+   * Answer one workflow's user override.
+   *
+   * A workflow that was never customized answers `null` rather than 404: the
+   * panel needs to be able to pre-fill an empty form. A workflow that does not
+   * exist at all answers 404.
+   *
+   * @param {object} response - the outbound response
+   * @param {string} name - the workflow name
+   * @returns {Promise<void>} resolves once the response is written
+   */
+  async function getWorkflowOverride(response, name) {
+    const { specs } = resolveFlows()
+    if (!specs.has(name)) {
+      respondError(response, 404, 'not_found', `unknown workflow "${name}"`)
+      return
+    }
+
+    const port = resolveFlowOverrides()
+    const read = await port.read(name)
+    if (!read.ok) {
+      respondError(response, 500, 'internal_error', read.message)
+      return
+    }
+    respondOk(response, {
+      name,
+      override: read.raw,
+      file: read.file,
+      exists: read.raw !== null,
+    })
+  }
+
+  /**
+   * Answer one workflow's override write.
+   *
+   * The body is the override object itself (or `{ override: … }`). It is
+   * checked in two layers, exactly as a file-based override is:
+   *
+   * 1. `applyFlowOverride` checks the closed field set, that every step in
+   *    `steps` already exists, that `entry` names an existing step, and that
+   *    every written difference field has a legal value.
+   * 2. the merged effective definition is re-validated against all ten rules.
+   *
+   * Only after both layers pass is anything written, and the only write
+   * target is `<userFlowsDir>/<name>.json`. An empty override (`{}`) drops
+   * the file, restoring the shipped definition. A derived field
+   * (`resolvedPromptFile`) or an unexpected top-level field is refused
+   * before the write, so the panel cannot smuggle a full spec into the
+   * override directory.
+   *
+   * @param {object} response - the outbound response
+   * @param {string} name - the workflow name
+   * @param {object} body - the request body
+   * @returns {Promise<void>} resolves once the response is written
+   */
+  async function putWorkflowOverride(response, name, body) {
+    const { specs } = resolveFlows()
+    const effective = specs.get(name)
+    if (effective === undefined) {
+      respondError(response, 404, 'not_found', `unknown workflow "${name}"`)
+      return
+    }
+
+    const override = isPlainObject(body.override) ? body.override : body
+    const illegalTop = Object.keys(override).find((key) => !OVERRIDE_FIELDS.includes(key))
+    if (illegalTop !== undefined) {
+      respondError(
+        response,
+        400,
+        'invalid_override',
+        `override field "${illegalTop}" is not allowed (allowed: ${OVERRIDE_FIELDS.join(', ')})`,
+      )
+      return
+    }
+    if (Object.hasOwn(override, 'name') && override.name !== name) {
+      respondError(response, 400, 'invalid_override', `override name "${String(override.name)}" must match the workflow "${name}"`)
+      return
+    }
+    if (isPlainObject(override.steps)) {
+      for (const patch of Object.values(override.steps)) {
+        if (isPlainObject(patch) && Object.hasOwn(patch, 'resolvedPromptFile')) {
+          respondError(response, 400, 'invalid_override', 'resolvedPromptFile is a derived field and cannot be written')
+          return
+        }
+      }
+    }
+
+    const baseline = systemSpecOf(name, effective)
+    if (!baseline.ok) {
+      respondError(response, 500, 'internal_error', baseline.message)
+      return
+    }
+
+    const port = resolveFlowOverrides()
+    const file = port.fileOf(name)
+    if (file === null) {
+      respondError(response, 400, 'invalid_request', `illegal workflow name: ${name}`)
+      return
+    }
+
+    const applied = applyFlowOverride(baseline.spec, override, { source: 'user', file })
+    if (!applied.ok) {
+      respondError(
+        response,
+        400,
+        'invalid_override',
+        applied.errors.map((entry) => (entry.path === null ? entry.message : `${entry.path}: ${entry.message}`)).join('; '),
+      )
+      return
+    }
+
+    // An empty override restores the shipped definition: dropping the file
+    // is the only way to say "no customization" that loadFlows understands.
+    const empty = Object.keys(override).length === 0
+    try {
+      if (empty) await port.remove(name)
+      else await port.write(name, override)
+    } catch (error) {
+      respondError(response, 500, 'internal_error', `the workflow override could not be saved: ${error instanceof Error ? error.message : String(error)}`)
+      return
+    }
+
+    if (typeof deps.reloadFlows === 'function') {
+      try {
+        await deps.reloadFlows()
+      } catch (error) {
+        logWarn(logger, `[flowboard] the flows could not be reloaded after an override write: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+
+    respondOk(response, {
+      name,
+      override: empty ? null : override,
+      file,
+      exists: !empty,
+      entry: applied.spec.entry,
+      steps: Object.keys(applied.spec.steps),
+    })
+  }
+
+  /**
    * Answer the flow list.
    *
    * The executor is the primary source of the ledger's flow records; the
@@ -1765,6 +1977,34 @@ export function createRoutes(deps = {}) {
       }
       drainRequest(request)
       listWorkflows(response)
+      return
+    }
+
+    if (head === 'workflows' && segments.length === 3 && segments[2] === 'override') {
+      if (method !== 'GET' && method !== 'PUT') {
+        drainRequest(request)
+        methodNotAllowed(response, 'GET, PUT')
+        return
+      }
+      const name = decodeURIComponent(segments[1])
+      if (method === 'GET') {
+        drainRequest(request)
+        await getWorkflowOverride(response, name)
+        return
+      }
+      // Saving a customization is the owner's call, like a retry: an agent
+      // or a share viewer may read the panel but may not change what runs.
+      if (!isOwnerPeer(peer)) {
+        drainRequest(request)
+        respondError(response, 403, 'forbidden', 'only the owner of this host may change a workflow override')
+        return
+      }
+      const body = await readJsonBody(request)
+      if (!body.ok) {
+        respondError(response, body.status, body.code, body.message)
+        return
+      }
+      await putWorkflowOverride(response, name, body.value)
       return
     }
 

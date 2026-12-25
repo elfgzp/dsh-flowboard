@@ -89,7 +89,8 @@ function createHost(options = {}) {
       dispatch(delivery) {
         deliveries.push(delivery)
         return { ok: true }
-      },    },
+      },
+    },
     webServer: {
       register(route) {
         ctx.webServer.routes.push(route)
@@ -98,12 +99,10 @@ function createHost(options = {}) {
       routes: [],
     },
     connection: {
-      requestRejection: () => null,
-      admit: () => ({ peer: { id: 'peer-1' } }),
+      admit: () => ({ peer: { id: 'peer-1', principal: { kind: 'owner' } } }),
     },
     connection: {
-      requestRejection: () => null,
-      admit: () => ({ peer: { id: 'peer-1' } }),
+      admit: () => ({ peer: { id: 'peer-1', principal: { kind: 'owner' } } }),
     },
     tools: {
       register(tool) {
@@ -444,5 +443,56 @@ test('the assembly creates the ledger and the trail under the isolated home', as
   } finally {
     for (const effect of effects.splice(0)) effect.wrapped()
     fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a saved workflow override changes the entry step of the next event without a restart', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'flowboard-assembly-'))
+  const customDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flowboard-overrides-'))
+  const { ctx, deliveries, effects } = createHost()
+  ctx.get = (name) => (name === 'dshHomePath' ? () => home : undefined)
+
+  try {
+    // The config option chooses where the override endpoints read and write.
+    apply(ctx, { userFlowsDir: customDir })
+    const api = ctx.webServer.routes.find((route) => route.path === '/flowboard/api')
+    assert.ok(api, 'the panel API is registered')
+
+    const call = async (method, url, body) => {
+      const response = fakeResponse()
+      await api.handler(fakeRequest(method, url, body === undefined ? {} : { body }), response)
+      return response
+    }
+
+    const before = await call('GET', '/flowboard/api/workflows/review-loop/override')
+    assert.equal(before.status, 200)
+    assert.equal(before.json().data.file, path.join(customDir, 'review-loop.json'))
+
+    const saved = await call('PUT', '/flowboard/api/workflows/review-loop/override', { entry: 'fix' })
+    assert.equal(saved.status, 200, saved.body)
+    assert.deepEqual(saved.json().data.steps, ['review', 'fix'])
+    assert.equal(fs.existsSync(path.join(customDir, 'review-loop.json')), true)
+
+    // The running assembly must agree with the file, with no reload.
+    const listed = await call('GET', '/flowboard/api/workflows')
+    assert.equal(listed.status, 200)
+    assert.equal(listed.json().data.find((view) => view.name === 'review-loop').entry, 'fix')
+
+    // The next event takes the new entry step: the session title carries it.
+    const triggered = await call('POST', '/flowboard/api/trigger', {
+      subjectKind: 'issue',
+      subjectId: 'T-2',
+      title: 'a build failed',
+      prompt: 'review body',
+      workspacePath: '/tmp/flowboard-workspace',
+    })
+    assert.equal(triggered.status, 200, triggered.body)
+    assert.equal(triggered.json().data.outcome.step, 'fix')
+    assert.equal(deliveries.length, 1)
+    assert.match(deliveries[0].event.title, /^\[flow\] T-2 · fix · /)
+  } finally {
+    for (const effect of effects.splice(0)) effect.wrapped()
+    fs.rmSync(home, { recursive: true, force: true })
+    fs.rmSync(customDir, { recursive: true, force: true })
   }
 })

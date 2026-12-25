@@ -75,6 +75,7 @@
  * @module dsh-flowboard/src/lib/flows
  */
 
+import fsp from 'node:fs/promises'
 import {
   accessSync,
   constants as fsConstants,
@@ -85,6 +86,7 @@ import {
 } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 
+import { atomicWrite } from './store.js'
 import { SYSTEM_FLOWS_DIR, flowboardPaths } from './paths.js'
 
 /** 终态关键字：一条流程走到这里就结束。 */
@@ -1623,4 +1625,109 @@ export function defaultUserFlowsDir(env = process.env) {
     return join(resolve(configured.trim()), 'config', 'flowboard', 'user-flows')
   }
   return flowboardPaths().userFlowsDir
+}
+
+/* -------------------------------------------------------------------------- *
+ * The user override directory: a read/write port for the panel
+ * -------------------------------------------------------------------------- */
+
+/**
+ * Create the read/write port of one user override directory.
+ *
+ * One file per workflow: `fileOf(name)` answers `<dir>/<name>.json`, and the
+ * name is checked against the same closed literal `FLOW_NAME_PATTERN` the
+ * loader uses, so a caller can never turn `:name` into a path traversal or
+ * point the port at the system flow directory. The system definitions are
+ * never a write target of this port — it only knows `dir`.
+ *
+ * `write()` is an atomic replacement (a sibling temporary file renamed over
+ * the target) so a reader sees either the old override or the new one, and
+ * never a partial file. `read()` reports a missing file as `null`: a workflow
+ * that has not been customized is the normal case, not an error.
+ *
+ * @param {string} dir - absolute path of the user override directory
+ * @returns {{
+ *   dir: string,
+ *   fileOf: (name: string) => string | null,
+ *   read: (name: string) => Promise<{ ok: true, raw: object | null, file: string } | { ok: false, message: string }>,
+ *   write: (name: string, raw: object) => Promise<{ file: string, raw: object }>,
+ *   remove: (name: string) => Promise<boolean>,
+ * }} the port
+ */
+export function createFlowOverrideStore(dir) {
+  const root = typeof dir === 'string' ? resolve(dir) : ''
+
+  /**
+   * @param {string} name - the workflow name
+   * @returns {string | null} the override file, or null for an illegal name
+   */
+  function fileOf(name) {
+    if (root === '' || typeof name !== 'string' || !FLOW_NAME_PATTERN.test(name)) return null
+    return join(root, `${name}.json`)
+  }
+
+  return {
+    dir: root,
+    fileOf,
+
+    /**
+     * Read one override file.
+     *
+     * @param {string} name - the workflow name
+     * @returns {Promise<{ ok: true, raw: object | null, file: string } | { ok: false, message: string }>} the read result
+     */
+    async read(name) {
+      const file = fileOf(name)
+      if (file === null) return { ok: false, message: `illegal workflow name: ${name}` }
+      let text
+      try {
+        text = await fsp.readFile(file, 'utf8')
+      } catch (error) {
+        if (error?.code === 'ENOENT') return { ok: true, raw: null, file }
+        return { ok: false, message: `override file could not be read: ${error instanceof Error ? error.message : String(error)}` }
+      }
+      try {
+        const raw = JSON.parse(text)
+        if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+          return { ok: false, message: 'override file must hold a JSON object' }
+        }
+        return { ok: true, raw, file }
+      } catch (error) {
+        return { ok: false, message: `override file is not valid JSON: ${error instanceof Error ? error.message : String(error)}` }
+      }
+    },
+
+    /**
+     * Write one override file atomically.
+     *
+     * @param {string} name - the workflow name
+     * @param {object} raw - the override object
+     * @returns {Promise<{ file: string, raw: object }>} the written file and content
+     */
+    async write(name, raw) {
+      const file = fileOf(name)
+      if (file === null) throw new Error(`illegal workflow name: ${name}`)
+      const text = `${JSON.stringify(raw, null, 2)}\n`
+      await atomicWrite(file, text)
+      return { file, raw }
+    },
+
+    /**
+     * Drop one override file; used to undo a customization with `{}`.
+     *
+     * @param {string} name - the workflow name
+     * @returns {Promise<boolean>} true when a file was removed
+     */
+    async remove(name) {
+      const file = fileOf(name)
+      if (file === null) return false
+      try {
+        await fsp.rm(file)
+        return true
+      } catch (error) {
+        if (error?.code === 'ENOENT') return false
+        throw error
+      }
+    },
+  }
 }

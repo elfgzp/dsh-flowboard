@@ -281,6 +281,9 @@ function createFixture(options = {}) {
     logger,
     sourcesConfig: options.sourcesConfig,
     sourcesConfigDir: options.sourcesConfigDir,
+    flowOverrides: options.flowOverrides,
+    userFlowsDir: options.userFlowsDir,
+    reloadFlows: options.reloadFlows,
     probeHttpPoll: options.probeHttpPoll,
     probeFsWatch: options.probeFsWatch,
   })
@@ -338,13 +341,15 @@ test('the route layer registers the api prefix and the ingress', () => {
   assert.equal(ingest.auth, 'anonymous')
 })
 
-test('the endpoint table names the eight panel endpoints', () => {
+test('the endpoint table names the ten panel endpoints', () => {
   assert.deepEqual(
     API_ENDPOINTS.map((entry) => `${entry.method} ${entry.path}`),
     [
       'GET /sources',
       'POST /sources/:id/toggle',
       'GET /workflows',
+      'GET /workflows/:name/override',
+      'PUT /workflows/:name/override',
       'GET /flows',
       'POST /flows/:id/retry',
       'GET /events',
@@ -1899,4 +1904,319 @@ test('the logger never carries a literal secret', async (t) => {
   )
 
   assert.equal(logger.warnings.join('\n').includes(secret), false)
+})
+
+/* -------------------------------------------------------------------------- *
+ * GET/PUT /workflows/:name/override (P5-3)
+ * -------------------------------------------------------------------------- */
+
+/**
+ * Build a fixture over a real, temporary directory layout: a system flow
+ * directory holding the shipped definition and a separate user override
+ * directory. The system file's bytes are captured so a test can prove the
+ * endpoint never wrote to it.
+ *
+ * @param {import('node:test').TestContext} t - the test context
+ * @param {object} [options] - the overrides
+ * @returns {object} the fixture with `systemDir`, `userDir`, `systemFile`, `systemBytes`
+ */
+function createOverrideFixture(t, options = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-flowboard-override-'))
+  t.after(() => {
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  const systemDir = path.join(dir, 'system')
+  const userDir = path.join(dir, 'user')
+  fs.mkdirSync(systemDir, { recursive: true })
+  fs.mkdirSync(userDir, { recursive: true })
+
+  // The same spec the routes fixture uses, written as a real system flow
+  // file so `systemSpecOf()` can reconstruct the un-overridden baseline.
+  const systemRaw = {
+    name: SPEC.name,
+    entry: SPEC.entry,
+    steps: {
+      review: {
+        prompt: 'review body',
+        on_pass: 'fix',
+        on_fail: { product: 'fix', test: 'done' },
+        max_runs: 2,
+        once: false,
+        timeout: '30m',
+        agent_preset: 'standard',
+        permission_preset: 'read-only',
+      },
+      fix: {
+        prompt: 'fix body',
+        on_pass: 'review',
+        on_fail: 'done',
+        max_runs: 1,
+        once: true,
+        timeout: '10m',
+      },
+    },
+  }
+  const systemFile = path.join(systemDir, `${SPEC.name}.json`)
+  fs.writeFileSync(systemFile, `${JSON.stringify(systemRaw, null, 2)}\n`)
+  const systemBytes = fs.readFileSync(systemFile)
+  const effective = { ...SPEC, file: systemFile, source: 'system', baseDir: systemDir }
+  const fixture = createFixture({
+    ...options,
+    flows: options.flows ?? new Map([[SPEC.name, effective]]),
+    userFlowsDir: options.userFlowsDir ?? userDir,
+  })
+  return {
+    ...fixture,
+    dir,
+    systemDir,
+    userDir,
+    systemFile,
+    systemBytes,
+    overrideFile: path.join(userDir, `${SPEC.name}.json`),
+  }
+}
+
+test('GET /workflows/:name/override answers null for an untouched workflow', async (t) => {
+  const { api, call, overrideFile } = createOverrideFixture(t)
+
+  const response = await call(api, fakeRequest('GET', `${API_PREFIX}/workflows/${SPEC.name}/override`))
+
+  assert.equal(response.status, 200)
+  assert.deepEqual(response.json().data, {
+    name: SPEC.name,
+    override: null,
+    file: overrideFile,
+    exists: false,
+  })
+})
+
+test('GET /workflows/:name/override answers 404 for an unknown workflow', async (t) => {
+  const { api, call } = createOverrideFixture(t)
+
+  const response = await call(api, fakeRequest('GET', `${API_PREFIX}/workflows/no-such-flow/override`))
+
+  assert.equal(response.status, 404)
+  assert.equal(response.json().error.code, 'not_found')
+})
+
+test('PUT then GET /workflows/:name/override saves and reads one difference', async (t) => {
+  const { api, call, overrideFile, systemBytes, systemFile, userDir } = createOverrideFixture(t)
+  const override = { name: SPEC.name, steps: { fix: { max_runs: 4, timeout: '45m' } } }
+
+  const saved = await call(
+    api,
+    fakeRequest('PUT', `${API_PREFIX}/workflows/${SPEC.name}/override`, { body: override }),
+  )
+  assert.equal(saved.status, 200)
+  assert.deepEqual(saved.json().data, {
+    name: SPEC.name,
+    override,
+    file: overrideFile,
+    exists: true,
+    entry: SPEC.entry,
+    steps: ['review', 'fix'],
+  })
+
+  assert.deepEqual(JSON.parse(fs.readFileSync(overrideFile, 'utf8')), override)
+
+  const read = await call(api, fakeRequest('GET', `${API_PREFIX}/workflows/${SPEC.name}/override`))
+  assert.equal(read.status, 200)
+  assert.deepEqual(read.json().data, {
+    name: SPEC.name,
+    override,
+    file: overrideFile,
+    exists: true,
+  })
+
+  // The shipped definition is untouched, byte for byte. No stray file
+  // appeared in the system directory, and no temporary file was left behind.
+  assert.deepEqual(fs.readFileSync(systemFile), systemBytes)
+  assert.deepEqual(fs.readdirSync(path.dirname(systemFile)), [`${SPEC.name}.json`])
+  assert.deepEqual(fs.readdirSync(userDir), [`${SPEC.name}.json`])
+})
+
+test('PUT /workflows/:name/override refuses an unknown top-level field', async (t) => {
+  const { api, call, overrideFile, systemBytes, systemFile } = createOverrideFixture(t)
+
+  const response = await call(
+    api,
+    fakeRequest('PUT', `${API_PREFIX}/workflows/${SPEC.name}/override`, {
+      body: { steps: { fix: { max_runs: 3 } }, evil: true },
+    }),
+  )
+
+  assert.equal(response.status, 400)
+  assert.equal(response.json().error.code, 'invalid_override')
+  assert.match(response.json().error.message, /evil/)
+  assert.equal(fs.existsSync(overrideFile), false)
+  assert.deepEqual(fs.readFileSync(systemFile), systemBytes)
+})
+
+test('PUT /workflows/:name/override refuses a derived resolvedPromptFile field', async (t) => {
+  const { api, call, overrideFile } = createOverrideFixture(t)
+
+  const response = await call(
+    api,
+    fakeRequest('PUT', `${API_PREFIX}/workflows/${SPEC.name}/override`, {
+      body: { steps: { fix: { resolvedPromptFile: '/etc/passwd' } } },
+    }),
+  )
+
+  assert.equal(response.status, 400)
+  assert.equal(response.json().error.code, 'invalid_override')
+  assert.match(response.json().error.message, /resolvedPromptFile/)
+  assert.equal(fs.existsSync(overrideFile), false)
+})
+
+test('PUT /workflows/:name/override refuses an unknown step and unknown step field', async (t) => {
+  const { api, call, overrideFile, systemFile, systemBytes } = createOverrideFixture(t)
+  const bodies = [
+    { steps: { ghost: { max_runs: 3 } } },
+    { steps: { fix: { evil_field: 3 } } },
+    { entry: 'ghost' },
+    { steps: { fix: { timeout: 'tomorrow' } } },
+    { name: 'another-flow', steps: { fix: { max_runs: 3 } } },
+    { steps: { fix: { on_pass: 'ghost' } } },
+  ]
+
+  for (const body of bodies) {
+    const response = await call(
+      api,
+      fakeRequest('PUT', `${API_PREFIX}/workflows/${SPEC.name}/override`, { body }),
+    )
+    assert.equal(response.status, 400, JSON.stringify(body))
+    assert.equal(response.json().error.code, 'invalid_override', JSON.stringify(body))
+    assert.ok(response.json().error.message.length > 0)
+  }
+
+  assert.equal(fs.existsSync(overrideFile), false)
+  assert.deepEqual(fs.readFileSync(systemFile), systemBytes)
+})
+
+test('PUT /workflows/:name/override refuses a chain-breaking override', async (t) => {
+  const { api, call, overrideFile } = createOverrideFixture(t)
+
+  // Dropping the retry budget of `review` leaves an unbounded cycle.
+  const response = await call(
+    api,
+    fakeRequest('PUT', `${API_PREFIX}/workflows/${SPEC.name}/override`, {
+      body: { steps: { review: { max_runs: 1 } } },
+    }),
+  )
+
+  assert.equal(response.status, 400)
+  assert.equal(response.json().error.code, 'invalid_override')
+  assert.equal(fs.existsSync(overrideFile), false)
+})
+
+test('PUT /workflows/:name/override with {} removes the override file', async (t) => {
+  const { api, call, overrideFile, systemFile, systemBytes, userDir } = createOverrideFixture(t)
+  await call(
+    api,
+    fakeRequest('PUT', `${API_PREFIX}/workflows/${SPEC.name}/override`, {
+      body: { steps: { fix: { max_runs: 3 } } },
+    }),
+  )
+  assert.equal(fs.existsSync(overrideFile), true)
+
+  const removed = await call(
+    api,
+    fakeRequest('PUT', `${API_PREFIX}/workflows/${SPEC.name}/override`, { body: {} }),
+  )
+
+  assert.equal(removed.status, 200)
+  assert.equal(removed.json().data.exists, false)
+  assert.deepEqual(fs.readdirSync(userDir), [])
+  assert.deepEqual(fs.readFileSync(systemFile), systemBytes)
+})
+
+test('PUT /workflows/:name/override is refused without owner admission', async (t) => {
+  const { api, call, overrideFile } = createOverrideFixture(t, {
+    connection: fakeConnection({ admit: { peer: { principal: { kind: 'viewer' } } } }),
+  })
+
+  const response = await call(
+    api,
+    fakeRequest('PUT', `${API_PREFIX}/workflows/${SPEC.name}/override`, {
+      body: { steps: { fix: { max_runs: 3 } } },
+    }),
+  )
+
+  assert.equal(response.status, 403)
+  assert.equal(response.json().error.code, 'forbidden')
+  assert.equal(fs.existsSync(overrideFile), false)
+})
+
+test('the override endpoints refuse a request the connection does not admit', async (t) => {
+  const { api, call, overrideFile } = createOverrideFixture(t, {
+    connection: fakeConnection({ admit: { rejection: 401 } }),
+  })
+
+  const read = await call(api, fakeRequest('GET', `${API_PREFIX}/workflows/${SPEC.name}/override`))
+  assert.equal(read.status, 401)
+  const write = await call(
+    api,
+    fakeRequest('PUT', `${API_PREFIX}/workflows/${SPEC.name}/override`, { body: {} }),
+  )
+  assert.equal(write.status, 401)
+  assert.equal(fs.existsSync(overrideFile), false)
+})
+
+test('the override endpoints refuse other methods with 405', async (t) => {
+  const { api, call } = createOverrideFixture(t)
+
+  for (const method of ['POST', 'DELETE', 'PATCH']) {
+    const response = await call(api, fakeRequest(method, `${API_PREFIX}/workflows/${SPEC.name}/override`))
+    assert.equal(response.status, 405, method)
+    assert.equal(response.headers.allow, 'GET, PUT')
+  }
+})
+
+test('PUT /workflows/:name/override refuses a path-traversal name', async (t) => {
+  const { api, call, systemDir, systemFile, systemBytes } = createOverrideFixture(t)
+
+  const response = await call(api, fakeRequest('PUT', `${API_PREFIX}/workflows/..%2Fevil/override`, { body: {} }))
+
+  assert.equal(response.status, 404)
+  assert.deepEqual(fs.readFileSync(systemFile), systemBytes)
+  assert.deepEqual(fs.readdirSync(systemDir), [`${SPEC.name}.json`])
+})
+
+test('PUT /workflows/:name/override calls the optional reload hook after a write', async (t) => {
+  let reloads = 0
+  const { api, call } = createOverrideFixture(t, { reloadFlows: () => { reloads += 1 } })
+
+  const saved = await call(
+    api,
+    fakeRequest('PUT', `${API_PREFIX}/workflows/${SPEC.name}/override`, {
+      body: { steps: { fix: { max_runs: 3 } } },
+    }),
+  )
+  assert.equal(saved.status, 200)
+  assert.equal(reloads, 1)
+
+  const refused = await call(
+    api,
+    fakeRequest('PUT', `${API_PREFIX}/workflows/${SPEC.name}/override`, { body: { evil: true } }),
+  )
+  assert.equal(refused.status, 400)
+  assert.equal(reloads, 1, 'an invalid override must not trigger a reload')
+})
+
+test('loadFlows applies an override saved by the endpoint', async (t) => {
+  const { api, call, systemDir, userDir } = createOverrideFixture(t)
+
+  const saved = await call(
+    api,
+    fakeRequest('PUT', `${API_PREFIX}/workflows/${SPEC.name}/override`, {
+      body: { steps: { fix: { max_runs: 5 } } },
+    }),
+  )
+  assert.equal(saved.status, 200)
+
+  const { loadFlows } = await import('../src/lib/flows.js')
+  const loaded = loadFlows({ systemDir, userDir })
+  assert.deepEqual(loaded.errors, [])
+  assert.equal(loaded.flows.get(SPEC.name).steps.fix.max_runs, 5)
+  assert.equal(loaded.flows.get(SPEC.name).steps.review.max_runs, 2)
 })

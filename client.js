@@ -215,6 +215,15 @@ window.__ModuleLoader__.load({
         'workflow.maxRuns': '最大轮次',
         'workflow.timeout': '超时',
         'workflow.once': '仅一次',
+        'workflow.enabled': '已启用',
+        'workflow.agentPreset': '智能体预设',
+        'workflow.permissionPreset': '权限预设',
+        'workflow.stepCount': '{count} 个步骤',
+        'workflow.showSteps': '展开步骤',
+        'workflow.hideSteps': '收起步骤',
+        'workflow.intro': '每条流程都可展开查看步骤摘要；来源与手动触发可从这里选择工作流。',
+        'form.workflowDefault': '（默认工作流）',
+        'form.workflowHint': '工作流来自 GET /workflows；留空使用默认工作流。',
         'flow.subject': '主体',
         'flow.workflow': '工作流',
         'flow.step': '当前步骤',
@@ -405,6 +414,15 @@ window.__ModuleLoader__.load({
         'workflow.maxRuns': 'Max runs',
         'workflow.timeout': 'Timeout',
         'workflow.once': 'Once',
+        'workflow.enabled': 'Enabled',
+        'workflow.agentPreset': 'Agent preset',
+        'workflow.permissionPreset': 'Permission preset',
+        'workflow.stepCount': '{count} steps',
+        'workflow.showSteps': 'Show steps',
+        'workflow.hideSteps': 'Hide steps',
+        'workflow.intro': 'Expand a workflow to see its step summary; sources and manual triggers pick a workflow from the same list.',
+        'form.workflowDefault': '(default workflow)',
+        'form.workflowHint': 'Workflows come from GET /workflows; leaving this empty uses the default workflow.',
         'flow.subject': 'Subject',
         'flow.workflow': 'Workflow',
         'flow.step': 'Current step',
@@ -936,7 +954,7 @@ window.__ModuleLoader__.load({
       { name: 'titlePath', type: 'text', labelKey: 'form.titlePath' },
       { name: 'promptTemplate', type: 'text', labelKey: 'form.promptTemplate' },
       { name: 'workspacePath', type: 'text', labelKey: 'form.workspacePath' },
-      { name: 'workflow', type: 'text', labelKey: 'form.workflow' },
+      { name: 'workflow', type: 'workflow', labelKey: 'form.workflow' },
       { name: 'agentPreset', type: 'text', labelKey: 'form.agentPreset' },
       { name: 'permissionPreset', type: 'text', labelKey: 'form.permissionPreset' },
     ])
@@ -956,7 +974,7 @@ window.__ModuleLoader__.load({
       { name: 'titleTemplate', type: 'text', labelKey: 'form.titleTemplate' },
       { name: 'promptTemplate', type: 'text', labelKey: 'form.promptTemplate' },
       { name: 'workspacePath', type: 'text', labelKey: 'form.workspacePath' },
-      { name: 'workflow', type: 'text', labelKey: 'form.workflow' },
+      { name: 'workflow', type: 'workflow', labelKey: 'form.workflow' },
       { name: 'agentPreset', type: 'text', labelKey: 'form.agentPreset' },
       { name: 'permissionPreset', type: 'text', labelKey: 'form.permissionPreset' },
     ])
@@ -1417,6 +1435,7 @@ window.__ModuleLoader__.load({
      * @param {Function} props.onSubmit - the submit handler
      * @param {Function} props.onCancel - the cancel handler
      * @param {boolean} props.busy - whether a write is in flight
+     * @param {object[]} props.workflows - the workflow names offered by the picker
      * @param {Function} props.t - the translate function
      * @returns {object} the form element
      */
@@ -1424,6 +1443,9 @@ window.__ModuleLoader__.load({
       const t = props.t
       const fields = sourceFieldsOf(props.kind)
       const editing = props.id !== ''
+      const workflowNames = Array.isArray(props.workflows)
+        ? props.workflows.filter((name) => typeof name === 'string' && name !== '')
+        : []
 
       /**
        * Render one field of the table.
@@ -1462,6 +1484,27 @@ window.__ModuleLoader__.load({
                 h('option', { key: option, value: option }, option),
               ),
             ),
+          )
+        }
+        if (field.type === 'workflow') {
+          // The picker is fed from GET /workflows. An empty choice means
+          // "use the default workflow"; a stored name that no longer loads
+          // stays visible so editing never silently drops it.
+          const options = [
+            h('option', { key: '', value: '' }, t('form.workflowDefault')),
+            ...workflowNames.map((name2) =>
+              h('option', { key: name2, value: name2 }, name2),
+            ),
+          ]
+          if (value !== '' && !workflowNames.includes(value)) {
+            options.push(h('option', { key: value, value }, value))
+          }
+          return h(
+            'label',
+            { key: name, style: S.field },
+            label,
+            h('select', { value, style: S.input, onChange }, options),
+            h('span', { style: S.subtle }, t('form.workflowHint')),
           )
         }
         if (field.type === 'number') {
@@ -1569,7 +1612,8 @@ window.__ModuleLoader__.load({
      * @param {object} props - the tab
      * @param {object} props.state - the load state
      * @param {Function} props.onToggle - the source switch
-     * @param {object[]} props.workflows - the known workflow names
+     * @param {object[]} props.workflows - the known workflow names, shared by the
+     *   trigger picker and the source editor's workflow picker
      * @param {Record<string, object>} props.testResults - the probe answers by source id
      * @param {string} props.testing - the source id whose probe runs, empty when none does
      * @param {Record<string, boolean>} props.removing - the sources whose removal is confirmed
@@ -1706,6 +1750,7 @@ window.__ModuleLoader__.load({
               id: props.editor.id,
               state: props.editor.state,
               busy: props.editor.busy,
+              workflows: props.workflows,
               onChange: props.onEditorChange,
               onKind: props.onEditorKind,
               onSubmit: props.onEditorSubmit,
@@ -1866,7 +1911,56 @@ window.__ModuleLoader__.load({
      * ------------------------------------------------------------------ */
 
     /**
-     * The workflows tab: the loaded flow specs, read only.
+     * One step of a workflow, as the Host's step view carries it.
+     *
+     * The prompt never leaves the Host, so the summary shows only the
+     * transitions, the budget and the two presets.
+     *
+     * @param {object} props - the step
+     * @param {object} props.step - the step view
+     * @param {Function} props.t - the translate function
+     * @returns {object} the step element
+     */
+    function WorkflowStep(props) {
+      const t = props.t
+      const step = props.step !== null && typeof props.step === 'object' ? props.step : {}
+      const failKeys = Array.isArray(step.on_failKeys)
+        ? step.on_failKeys.filter((key) => typeof key === 'string')
+        : []
+      /** @type {object[]} */
+      const parts = [
+        h('span', { key: 'on_pass' }, `${t('workflow.onPass')}: ${text(step.on_pass, '-')}`),
+        h('span', { key: 'on_fail' }, `${t('workflow.onFail')}: ${failKeys.length === 0 ? '-' : failKeys.join(', ')}`),
+        h('span', { key: 'max_runs' }, `${t('workflow.maxRuns')}: ${typeof step.max_runs === 'number' ? step.max_runs : '-'}`),
+        h('span', { key: 'timeout' }, `${t('workflow.timeout')}: ${text(step.timeout, '-')}`),
+        h('span', { key: 'agent_preset' }, `${t('workflow.agentPreset')}: ${text(step.agent_preset, '-')}`),
+        h('span', { key: 'permission_preset' }, `${t('workflow.permissionPreset')}: ${text(step.permission_preset, '-')}`),
+      ]
+      if (step.once === true) parts.push(h('span', { key: 'once' }, t('workflow.once')))
+      return h(
+        'div',
+        {
+          style: {
+            border: '1px solid var(--dsw-alias-border-l1)',
+            borderRadius: 6,
+            padding: '6px 8px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 2,
+          },
+        },
+        h('strong', { style: { fontSize: 12 } }, text(step.name, '-')),
+        h(
+          'div',
+          { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)', display: 'flex', gap: 10, flexWrap: 'wrap' } },
+          parts,
+        ),
+      )
+    }
+
+    /**
+     * The workflows tab: the loaded flow specs, each expandable to its
+     * step summary. It stays read only — the Host owns the flow specs.
      *
      * @param {object} props - the tab
      * @param {object} props.state - the load state
@@ -1876,6 +1970,8 @@ window.__ModuleLoader__.load({
     function WorkflowsTab(props) {
       const t = props.t
       const workflows = asList(props.state.data)
+      // The open workflow, by name. One at a time keeps the list short.
+      const [open, setOpen] = React.useState('')
       if (props.state.status === 'error') return h('p', { style: S.error }, props.state.error)
       if (workflows.length === 0) {
         return h('p', { style: S.notice }, props.state.status === 'loading' ? t('loading') : t('empty'))
@@ -1883,10 +1979,14 @@ window.__ModuleLoader__.load({
       return h(
         'div',
         { style: S.list },
+        h('p', { style: S.notice }, t('workflow.intro')),
         workflows.map((workflow) => {
           const name = text(workflow.name, '')
           const steps = Array.isArray(workflow.steps) ? workflow.steps : []
           const error = readString(workflow.error)
+          const origin = workflow.origin === 'user' ? t('workflow.originUser') : t('workflow.originSystem')
+          const enabled = workflow.enabled !== false
+          const expanded = open === name && name !== ''
           return h(
             'div',
             { key: name, style: S.card },
@@ -1894,17 +1994,40 @@ window.__ModuleLoader__.load({
               'div',
               { style: S.row },
               h('strong', { style: { fontSize: 13 } }, name),
-              h('span', { style: S.badge }, workflow.origin === 'user' ? t('workflow.originUser') : t('workflow.originSystem')),
-              workflow.enabled === false ? h('span', { style: S.badge }, t('workflow.disabled')) : null,
+              h('span', { style: S.badge }, `${t('workflow.origin')}: ${origin}`),
+              h('span', {
+                style: enabled ? S.badge : { ...S.badge, color: 'var(--dsw-alias-state-error-primary)' },
+              }, enabled ? t('workflow.enabled') : t('workflow.disabled')),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  style: S.button,
+                  'aria-expanded': expanded,
+                  disabled: steps.length === 0,
+                  onClick: () => setOpen((current) => (current === name ? '' : name)),
+                },
+                expanded ? t('workflow.hideSteps') : t('workflow.showSteps'),
+              ),
             ),
             h(
               'dl',
               { style: S.grid },
               h(Field, { key: 'entry', label: t('workflow.entry'), value: text(workflow.entry, '-') }),
               h(Field, {
+                key: 'origin',
+                label: t('workflow.origin'),
+                value: origin,
+              }),
+              h(Field, {
+                key: 'enabled',
+                label: t('workflow.enabled'),
+                value: enabled ? t('source.enabled') : t('source.disabled'),
+              }),
+              h(Field, {
                 key: 'steps',
                 label: t('workflow.steps'),
-                value: steps.length === 0 ? '-' : String(steps.length),
+                value: t('workflow.stepCount', { count: steps.length }),
               }),
               h(Field, {
                 key: 'error',
@@ -1915,40 +2038,15 @@ window.__ModuleLoader__.load({
                     : h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, error),
               }),
             ),
-            steps.length === 0
-              ? null
-              : h(
+            expanded
+              ? h(
                   'div',
                   { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
-                  steps.map((step) =>
-                    h(
-                      'div',
-                      {
-                        key: text(step.name, ''),
-                        style: {
-                          border: '1px solid var(--dsw-alias-border-l1)',
-                          borderRadius: 6,
-                          padding: '6px 8px',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 2,
-                        },
-                      },
-                      h('strong', { style: { fontSize: 12 } }, text(step.name, '-')),
-                      h(
-                        'div',
-                        { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)', display: 'flex', gap: 10, flexWrap: 'wrap' } },
-                        h('span', null, `${t('workflow.onPass')}: ${text(step.on_pass, '-')}`),
-                        Array.isArray(step.on_failKeys) && step.on_failKeys.length > 0
-                          ? h('span', null, `${t('workflow.onFail')}: ${step.on_failKeys.join(', ')}`)
-                          : null,
-                        typeof step.max_runs === 'number' ? h('span', null, `${t('workflow.maxRuns')}: ${step.max_runs}`) : null,
-                        step.timeout ? h('span', null, `${t('workflow.timeout')}: ${step.timeout}`) : null,
-                        step.once === true ? h('span', null, t('workflow.once')) : null,
-                      ),
-                    ),
+                  steps.map((step, index) =>
+                    h(WorkflowStep, { key: `${text(step?.name, '')}-${index}`, step, t }),
                   ),
-                ),
+                )
+              : null,
           )
         }),
       )
@@ -2440,8 +2538,9 @@ window.__ModuleLoader__.load({
       /**
        * Load the workflow list.
        *
-       * The trigger form's workflow picker is fed from the same answer, so
-       * the picker never offers a workflow the Host does not know.
+       * The trigger form and the source editor's workflow picker are fed
+       * from the same answer, so neither offers a workflow the Host does
+       * not know.
        *
        * @returns {Promise<void>} resolves once the answer was applied
        */
@@ -2555,8 +2654,8 @@ window.__ModuleLoader__.load({
         }
       }, [tab, eventFilter, loadSources, loadWorkflows, loadFlows, loadEvents])
 
-      // The trigger form's workflow picker needs the workflow names even
-      // when the sources tab is the open one.
+      // Both workflow pickers need the workflow names even when the
+      // sources tab is the open one.
       React.useEffect(() => {
         void loadWorkflows()
       }, [loadWorkflows])

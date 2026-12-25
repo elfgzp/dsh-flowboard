@@ -1,0 +1,54 @@
+{
+  "name": "delivery-pipeline",
+  "entry": "analyze",
+  "steps": {
+    "analyze": {
+      "prompt_file": "prompts/analyze.md",
+      "on_pass": "implement",
+      "on_fail": {
+        "product": "implement",
+        "test": "done",
+        "environment": "done",
+        "unknown": "done"
+      },
+      "max_runs": 1,
+      "once": true,
+      "timeout": "30m",
+      "agent_preset": "standard",
+      "permission_preset": "read-only",
+      "workspace_path": null
+    },
+    "implement": {
+      "prompt_file": "prompts/implement.md",
+      "on_pass": "verify",
+      "on_fail": {
+        "product": "implement",
+        "test": "verify",
+        "environment": "done",
+        "unknown": "done"
+      },
+      "max_runs": 2,
+      "once": false,
+      "timeout": "45m",
+      "agent_preset": "standard",
+      "permission_preset": "read-only",
+      "workspace_path": null
+    },
+    "verify": {
+      "prompt_file": "prompts/verify.md",
+      "on_pass": "done",
+      "on_fail": {
+        "product": "implement",
+        "test": "done",
+        "environment": "done",
+        "unknown": "done"
+      },
+      "max_runs": 1,
+      "once": false,
+      "timeout": "30m",
+      "agent_preset": "standard",
+      "permission_preset": "read-only",
+      "workspace_path": null
+    }
+  }
+}

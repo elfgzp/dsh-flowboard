@@ -45,7 +45,7 @@ import path from 'node:path'
 import { openAudit } from './src/lib/audit.js'
 import { bindFromSessionEvent } from './src/lib/bindings.js'
 import { createExecutor, EXECUTOR_KIND } from './src/lib/executor.js'
-import { loadFlows } from './src/lib/flows.js'
+import { createFlowOverrideStore, loadFlows } from './src/lib/flows.js'
 import { probeFsWatch } from './src/lib/fs-watch.js'
 import { probeHttpPoll } from './src/lib/http-poll.js'
 import { FLOWBOARD_DIR, flowboardPaths, resolveDshHome } from './src/lib/paths.js'
@@ -518,6 +518,28 @@ export function apply(ctx, config) {
   // The source-management endpoints write the definitions file; the
   // scheduler is told afterwards, so the running build agrees with the
   // file without a restart.
+  const userFlowsDir = resolved.userFlowsDir ?? paths.userFlowsDir
+  const flowOverrides = createFlowOverrideStore(userFlowsDir)
+
+  /**
+   * Reload the effective definitions after an override was saved.
+   *
+   * The executor and the route layer both hold `flows`: the same spec Map
+   * and the same error list. Replacing its contents in place makes a saved
+   * override change which step the next event opens without a restart.
+   *
+   * @returns {object} the reloaded definitions
+   */
+  function reloadFlows() {
+    const reloaded = loadFlows({ systemDir: paths.systemFlowsDir, userDir: userFlowsDir })
+    const specs = executor.getFlows()
+    specs.clear()
+    for (const [name, spec] of reloaded.flows) specs.set(name, spec)
+    flows.flows = specs
+    flows.errors = reloaded.errors
+    return reloaded
+  }
+
   const routes = createRoutes({
     ctx,
     webServer: ctx.webServer,
@@ -532,6 +554,9 @@ export function apply(ctx, config) {
     sourcesConfig: notifyingSourcesConfig,
     probeHttpPoll,
     probeFsWatch,
+    userFlowsDir,
+    flowOverrides,
+    reloadFlows,
   })
   ctx.effect(() => () => routes.dispose(), 'flowboard: routes')
 

@@ -1,0 +1,38 @@
+{
+  "name": "verify-loop",
+  "entry": "check",
+  "steps": {
+    "check": {
+      "prompt_file": "prompts/check.md",
+      "on_pass": "done",
+      "on_fail": {
+        "product": "repair",
+        "test": "done",
+        "environment": "done",
+        "unknown": "done"
+      },
+      "max_runs": 2,
+      "once": false,
+      "timeout": "30m",
+      "agent_preset": "standard",
+      "permission_preset": "read-only",
+      "workspace_path": null
+    },
+    "repair": {
+      "prompt_file": "prompts/repair.md",
+      "on_pass": "check",
+      "on_fail": {
+        "product": "done",
+        "test": "done",
+        "environment": "done",
+        "unknown": "done"
+      },
+      "max_runs": 2,
+      "once": false,
+      "timeout": "30m",
+      "agent_preset": "standard",
+      "permission_preset": "read-only",
+      "workspace_path": null
+    }
+  }
+}
