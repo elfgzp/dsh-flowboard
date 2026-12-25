@@ -506,6 +506,136 @@ curl -s -b c.txt -X PUT "$BASE/workflows/review-loop/override" \
 | **O7** | 探针「预览」把整条投影 JSON 以转义字符串塞进一个 badge，窄屏下很长、不可折叠也不可复制（截图 10/11） | 1. 「来源」Tab 对任一适配器来源点「测试」；2. 看「预览」下两串 `{\n "id": ...}` 文本横向铺满卡片 | 预览改折叠列表 / 可复制代码块，超长截断 + 「展开」；对 8/9 项投影字段逐行显示键值 | **已修（本轮，P8-B）**：预览改逐行键值（最多 12 行）+「展开全部（N 项）」+「复制 JSON」，badge 内不再放转义 JSON 字符串，窄屏 key 换行、value 在 `<pre>` 内横向滚动；纯 DOM/CSS 零依赖。**未验证项**：<480px 窄屏快照与 locale key 集由 P8-B 自测给出。 |
 | **O8** | 同一校验失败在对话侧是 `flowboard/invalid-definition`、面板侧是 `400 invalid_request`，主体 message 一致但码不同，用户按错误码检索时会分叉 | 1. 对话 `create_source` 给 `projectPath: "not-a-project"`；2. 面板「新建来源」同样填 `not-a-project` 保存；3. 对照截图 14 与工具失败信封 | 在本文档第 5 节故障对照或 skill 的错误码表里加一行「面板 `invalid_request` ↔ 工具 `flowboard/invalid-definition`，同一 adapter message」；长期由 API 层统一错误码 | **已修（文档映射，本卡）**：第 5 节故障对照新增一行、8.3 新增「错误码映射（O8）」表，明确对话侧 `flowboard/invalid-definition` ↔ 面板侧 `400 invalid_request`、**message 一致**（同一 adapter message）；README 故障对照也补同一行。**延后 P9（API 层统一错误码）**：理由＝两面错误信封分属工具调用链与 HTTP 状态层，统一会改动 API 契约与现有调用方，本轮只做文档映射、不承诺已统一。**未验证项**：本卡不写 `src/**` 与 `skills/**`，技能错误码表本身未改；两侧码与 message 的一致性沿用 P7 真机观察（截图 13/14 与工具失败信封），本轮未重新复现。 |
 
+### 9.1 P8 验收记录（隔离实例，2026-12-25）
+
+> 本节是 P8-D 卡在**隔离实例**上跑出来的实机记录，只追加证据与结论，不改代码。
+> 实例：`devcloud`、`DSH_HOME=/tmp/dsh-fb-p8`、端口 `10093`、只绑 `127.0.0.1`；
+> core 为 `@deepseek-ai/dsh@0.3.0-rc.2` 的 CLI，插件为
+> `github:elfgzp/dsh-flowboard(main@b7eb1e1)`（锁文件里的完整 commit
+> `b7eb1e13db3720d60b1cab845d3532b1244b5ce1`）、
+> `@deepseek-ai/dsh-webhook@0.3.0-rc.2`、
+> `dsh-flowboard-intranet-source(master@0ed997b)`；
+> profile 挂 `@deepseek-ai/dsh-web-app`，手写 `webhook-runtime` insert、corepack pnpm shim、
+> `allowBuilds`。凭据只经隔离实例启动环境注入，值不进文档、不进截图、不打印。
+
+#### ① 启动成功
+
+```
+$ cat /tmp/dsh-fb-p8/srv.out
+dsh web: http://127.0.0.1:10093/?token=<隔离实例自己的 boot token，不落文档>
+$ wc -c /tmp/dsh-fb-p8/srv.err ; grep -c "did not activate" /tmp/dsh-fb-p8/srv.err
+0
+0                        # did_not_activate=0
+$ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:10093/
+401                      # 未换 cookie
+$ curl -s -b c.txt -o /dev/null -w "%{http_code}\n" http://127.0.0.1:10093/
+200                      # 用隔离实例自己的 boot token 换 cookie 之后
+$ dump-config
+exit=0；dump.err 为空；# == dsh-flowboard / # == dsh-flowboard-intranet-source / webhook-runtime insert 均在组合树里
+```
+
+`did_not_activate=0`、HTTP 401 → 换 cookie 后 200、面板 API
+`/flowboard/api/source-kinds` 返回 6 个 kind（含内网插件注册的两个适配器来源），
+说明三只插件与手写 insert 都进了组合层。
+
+#### ② `flowboard_config` 工具调用返回文本（O1 有界摘要 / O2 失败信封）
+
+隔离实例上用**宿主自己的模型路由**（本地 mock OpenAI-compatible SSE 端点）让会话内
+agent 真调 `flowboard_config`；以下逐字摘自 `session/events` 的 `tool/call` 与
+`tool/result` 记录（不是单测构造的文本）。工具结果文本即模型看到的 `render` 输出。
+
+| 动作 | `tool/result` 文本（逐字） | 命中 |
+| --- | --- | --- |
+| `list_source_kinds` | `Flowboard configuration: list_source_kinds succeeded.`<br>`items: 6 of 6` | 工具调用成功 + 有界摘要 `items` |
+| `test_source`（`poll-p8-preview-fixture`） | `Flowboard configuration: test_source succeeded.`<br>`id: poll-p8-preview-fixture`<br>`probe: ok` | O1 `id` / `probe` 状态 |
+| `set_workflow_override`（`review-loop`） | `Flowboard configuration: set_workflow_override succeeded.`<br>`name: review-loop`<br>`entry: review`<br>`steps: 2` | O1 `entry` / steps 数量 |
+| `set_workflow_override`（非法字段） | `Flowboard configuration rejected (flowboard/invalid-override). override field "max_runs" is not allowed (allowed: name, entry, steps)` | 失败信封渲染 |
+| `test_source`（本卡新建的内网 MR 探针来源，id 以 `p8-no-token-probe` 结尾，`tokenEnv: EXAMPLE_TOKEN_ENV`） | `Flowboard configuration rejected (no-token). the source probe failed (no-token): no gateway token available` | **O2**：探针失败信封的错误码 `no-token` 进入模型可见文本 |
+
+**本轮实机记录（② 表注）**：上表是 P8-D 当时的逐字记录，其中 `create_source` /
+`update_source` 并未出现——这两个动作当时被宿主工具运行时判
+`INVALID_TOOL_OUTPUT`（`value is not lossless JSON`），工具结果文本变成
+`Error: tool "flowboard_config" returned invalid output: value is not lossless JSON`，
+所以 `data` 里的 `kind` 实机摘要行当时没拿到。根因已定位并修复（P8-R）：适配器
+normalizer 把可选字段写成自有 `key: undefined`，经 `Object.assign`、脱敏
+`definition` 视图、`ok({action,source})` 一路带进工具返回值；宿主
+`snapshotToolValue` 的 `walkJsonValue` 拒绝自有可枚举 `undefined` 属性。
+`JSON.stringify(JSON.parse(x)) === x` 看不见这种键（stringify 会丢键），故一度误判为
+lossless；只需 `Object.entries` 逐键扫描即可复现（修复前 3 个动作各 12 个
+`undefined` 键）。修复在工具边界对 `execute()` 返回值整体做**无条件 JSON 往返**，
+并把脱敏兜底改成统一信封形状；修复后本地复算无 `undefined`/非有限数/`-0`/非 plain
+原型，`render` 摘要行含 `id: src-2` 与 `kind: http-poll`，且 `node --test test/`
+846/846 全绿、`node scripts/check-hygiene.mjs` OK。**如实说明**：修复后的代码尚未
+再上隔离实例跑一次真机工具调用，故 `kind` 的实机摘要行仍是离线证据，见「做不到」第 4 条。
+
+**O2 `ok:false` 与错误码的离线证据**：本卡同时在本地跑
+`node --test --test-name-pattern="a probe-type action answers ok:false"
+test/config-tool.test.mjs`，通过 1/1；该用例断言
+`answer.ok === false`、`answer.error.code === 'no-token'`、`answer.path === 'probe'`、
+`answer.data.probe.error.code === 'no-token'`，并断言渲染文本含 `no-token`。
+另外直接用隔离实例里安装的 `src/lib/config-tool.js` 复算
+`renderConfig` 得到同一个 `Flowboard configuration rejected (no-token). …` 文本。
+即：实机拿到失败信封的**渲染文本与错误码**，离线拿到 `ok:false` 的**信封断言**。
+
+#### ③ 三态面板截图
+
+全部由 `chrome-devtools` 的 `new_page` / `navigate_page` / `take_snapshot` /
+`take_screenshot` 在隔离实例的裸 URL `http://127.0.0.1:10093/` 上做 DOM 级截图；
+先用隔离实例自己的 boot token 换 cookie，之后 URL 不含 `token=`（已核对
+`location.href` 与 DOM 文本均无 `token=`）。**均为实机渲染，非离线渲染快照**。
+每张图注统一为：实例端口 `10093`、core `0.3.0-rc.2`、插件 commit `b7eb1e1`
+（内网插件 `0ed997b`）、是否离线渲染＝**否（实机）**。
+
+| 截图 | 图注与断言 |
+| --- | --- |
+| [15-p8-o5-baseline-established.png](images/15-p8-o5-baseline-established.png) | 端口 10093 / `b7eb1e1` / 非离线渲染。事件数 `0` + 最近事件「从未」的来源卡显示「基线已建立：首次轮询只记录当前状态，不产生事件；发生变更后才会出现事件」；文案中性、不提示重建来源。**O5 通过**。 |
+| [16-p8-o6-no-token-env-name.png](images/16-p8-o6-no-token-env-name.png) | 端口 10093 / `b7eb1e1` / 非离线渲染。新建内网 MR 适配器来源并填 `tokenEnv: EXAMPLE_TOKEN_ENV`（不设置该变量）后点「测试」，红卡显示「测试失败」与「未取得网关令牌：请设置环境变量 `EXAMPLE_TOKEN_ENV`」，只出现变量名、无值。**O6 通过**。 |
+| [17-p8-o7-preview-collapsed-copyable.png](images/17-p8-o7-preview-collapsed-copyable.png) | 端口 10093 / `b7eb1e1` / 非离线渲染。`http-poll` 探针 `200` 成功；「预览」是逐行键值、默认只显示 12 行，另有「复制 JSON」与「展开全部（22 项）」，badge 里不再有转义 JSON 字符串。**O7 折叠态通过**。 |
+| [18-p8-o7-preview-expanded-copied.png](images/18-p8-o7-preview-expanded-copied.png) | 端口 10093 / `b7eb1e1` / 非离线渲染。点「展开全部」后 22 行全显、按钮变「收起」；点「复制 JSON」后出现「已复制 JSON」。**O7 展开/复制交互通过**。 |
+
+#### ④ 守卫：`ps -p 281784 -o lstart=` 启动时间未变
+
+```
+$ ps -p 281784 -o lstart=
+Fri Dec 25 14:00:10 2026          # 与本卡开工前一致，10081 全程未重启/未重装/未刷新
+$ curl -s -o /dev/null -w "%{http_code}\n" http://9.135.10.91:10081/
+401                                # 守卫实例仍活着
+```
+
+本机 `60159` 也全程未触碰；未取用户实例 token（未调用
+`dsh_web_url(includeToken=true)`）、未在用户桌面 profile 上跑 CLI、
+未用含令牌的 URL 截图、未 push、未发版。
+
+#### ⑤ 如实列出的「做不到」项
+
+1. **无法在用户 `60159` 验证真实渲染**：`60159` 是用户 GUI，不可刷新/重启/重装；
+   面板三态只在隔离 `10093` 上验证，不能据此断言用户桌面端已生效。
+2. **无法验证桌面 profile CLI `dump-config`**：桌面 profile 由 Electron 独占，
+   在其上跑 CLI `--dump-config` 会被拒；本卡的 `--dump-config` 只在隔离 profile 上跑。
+3. **O3 原始 `MISSING_CREDENTIAL` 未复现**：为了拿到真实工具调用，隔离实例补了
+   本地 mock 模型路由，原始「干净 profile 无路由 → 首回合 `MISSING_CREDENTIAL`」
+   路径本轮没有复现；补路由前 `models/catalog` 的 `routableProviders: []` 只能作为旁证。
+4. **修复后 `data` 透传仍无实机结论（P8-R 后仍做不到）**：P8-D 实机
+   `create_source` / `update_source` 被宿主判 `INVALID_TOOL_OUTPUT`
+   （`value is not lossless JSON`），成功动作（列表 / 覆盖 / 探针）的摘要行已实机看到，
+   但不能据此推断当时失败动作的信封。P8-R 已修复根因（工具边界无条件 JSON 往返 +
+   脱敏兜底改为统一信封形状），本地复算 3 个动作 own-key 扫描 0 异常、`render` 摘要行
+   含 `kind`，并有新增契约测试锁定；**但修复后的代码未重新部署到隔离实例做真机工具
+   调用**，所以「宿主工具运行时是否把修复后的 `data` 完整透传到 `render`」仍无实机结论，
+   只有离线断言与复算证据。
+5. **多机真实面板无法验证**：只有一台 devcloud 隔离实例 + 本机浏览器，
+   没有第二台机器上的真实面板对照，跨机一致性未验证。
+6. **`60159` 旧版 `node_modules` 与最新 core 一致性无法验证**：不触碰用户实例，
+   无法比对用户实例的安装产物与 `main@b7eb1e1`。
+
+#### ⑥ 收工清理与守卫
+
+截图与本报告保留到 lead 取用；隔离实例进程（srv / fixture / mock-llm）、
+`/tmp/dsh-fb-p8` 测试目录、本机到 `10093` 的 SSH 隧道、隔离面板浏览器标签
+与临时脚本均已清理。清理后复查：`ps -p 281784 -o lstart=` 仍是
+`Fri Dec 25 14:00:10 2026`、`9.135.10.91:10081` 返回 `401`、
+本机 `127.0.0.1:60159` 返回 `401`（守卫实例正常），`127.0.0.1:10093` 已不通。
+
 ---
 
 ## 10. 本轮（P8）文档变更索引

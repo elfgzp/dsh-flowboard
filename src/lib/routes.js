@@ -751,8 +751,9 @@ export function scrubSecretValues(payload, values) {
     return JSON.parse(scrubbed)
   } catch {
     // The scrubbed text is not JSON any more: the payload is dropped
-    // rather than answered with something half-scrubbed.
-    return { ok: false, error: 'the probe answer could not be scrubbed' }
+    // rather than answered with something half-scrubbed. Keep the failure in
+    // the shared envelope shape so a tool output schema check cannot reject it.
+    return { ok: false, error: { code: 'internal_error', message: 'the probe answer could not be scrubbed' } }
   }
 }
 

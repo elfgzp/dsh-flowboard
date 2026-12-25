@@ -352,6 +352,100 @@ test('renderConfig is a short account, never the whole payload', async (t) => {
 })
 
 /* -------------------------------------------------------------------------- *
+ * P8-R — lossless tool output
+ * -------------------------------------------------------------------------- */
+
+/**
+ * Walk every own key of a tool answer the way the host's
+ * `snapshotJsonValue`/`walkJsonValue` does.
+ *
+ * The host rejects an own enumerable `undefined`, a non-finite number, `-0`
+ * and a non-plain prototype anywhere in the value. `JSON.stringify` silently
+ * drops `undefined` keys, so a `stringify(parse(x)) === x` comparison cannot
+ * detect them: the walk itself is the contract.
+ *
+ * @param {unknown} value - the answer
+ * @param {string} [trail] - the path of the current node
+ * @returns {string[]} the anomalies, with their paths
+ */
+function losslessAnomalies(value, trail = '$') {
+  /** @type {string[]} */
+  const found = []
+  const walk = (node, at) => {
+    if (node === undefined) {
+      found.push(`${at} is undefined`)
+      return
+    }
+    if (typeof node === 'number' && (!Number.isFinite(node) || Object.is(node, -0))) {
+      found.push(`${at} is ${Object.is(node, -0) ? '-0' : String(node)}`)
+      return
+    }
+    if (node === null || typeof node !== 'object') return
+    const proto = Object.getPrototypeOf(node)
+    if (proto !== Object.prototype && proto !== Array.prototype && proto !== null) {
+      found.push(`${at} has a non-plain prototype`)
+    }
+    for (const [key, child] of Object.entries(node)) walk(child, `${at}.${key}`)
+  }
+  walk(value, trail)
+  return found
+}
+
+test('create_source / update_source / list_sources answers are lossless JSON', async (t) => {
+  // The adapter normalizer writes optional fields as `key: undefined`;
+  // Object.assign, toRedactedDefinition's Object.entries and ok({source})
+  // used to carry them all the way to the host's tool snapshot. A live
+  // probe on DSH 0.3.0-rc.2 rejected exactly this with
+  // INVALID_TOOL_OUTPUT (value is not lossless JSON).
+  const { call, tool, rawConfig } = createFixture(t)
+  seedSources(rawConfig, [VALID_POLL])
+
+  const created = await call('create_source', { source: { ...VALID_POLL, id: 'src-2' } })
+  assert.equal(created.ok, true, JSON.stringify(created))
+  assert.deepEqual(losslessAnomalies(created), [])
+  assert.equal(
+    JSON.stringify(created),
+    JSON.stringify(JSON.parse(JSON.stringify(created))),
+  )
+
+  const updated = await call('update_source', { id: 'src-1', source: { label: 'Renamed' } })
+  assert.equal(updated.ok, true, JSON.stringify(updated))
+  assert.deepEqual(losslessAnomalies(updated), [])
+
+  const listed = await call('list_sources')
+  assert.equal(listed.ok, true, JSON.stringify(listed))
+  assert.deepEqual(losslessAnomalies(listed), [])
+
+  // The redacted definition still carries its concrete fields: the fix drops
+  // the undefined keys, not the definition itself.
+  const view = listed.data.items.find((source) => source.id === 'src-1')
+  assert.equal(view.definition.kind, 'http-poll')
+  assert.equal(view.definition.url, 'http://example.com/')
+  assert.equal(Object.keys(view.definition).includes('tokenEnv'), false)
+
+  // O1's bounded summary still reports the kind that the host used to reject
+  // before it ever reached the render.
+  const text = tool.output.render({ action: 'create_source' }, created)[0].text
+  assert.match(text, /id: src-2/)
+  assert.match(text, /kind: http-poll/)
+  assert.ok(text.split('\n').length <= MAX_SUMMARY_LINES)
+  assert.ok(text.length <= MAX_SUMMARY_CHARS)
+})
+
+test('a scrub failure answers a schema-valid failure envelope', async (t) => {
+  // routes.js's scrubSecretValues fallback used to answer a bare string
+  // error, which fails the tool's output schema check. Lock the shape.
+  const { scrubSecretValues } = await import('../src/lib/routes.js')
+  const value = 'a'.repeat(20)
+  const envelope = scrubSecretValues({ ok: true, data: { text: value } }, [`${value.slice(0, 10)}"`])
+  assert.equal(envelope.ok, false)
+  assert.equal(typeof envelope.error, 'object')
+  assert.equal(typeof envelope.error.code, 'string')
+  assert.equal(typeof envelope.error.message, 'string')
+  assert.deepEqual(losslessAnomalies(envelope), [])
+})
+
+/* -------------------------------------------------------------------------- *
  * P8 O1 / O2 / O4 — bounded summary, probe envelope split, actionable id hint
  * -------------------------------------------------------------------------- */
 

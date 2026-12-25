@@ -44,7 +44,10 @@
  *
  * Every list is bounded, no step prompt body is ever returned, and no
  * credential value can reach the answer (`scrubSecretValues` is applied to
- * the whole envelope as a last fence).
+ * the whole envelope as a last fence). The answer is also round-tripped
+ * through JSON at the tool boundary: the host snapshots a tool result as
+ * lossless JSON and rejects an own enumerable `undefined` property, which an
+ * adapter normalizer may leave on a redacted source definition.
  *
  * Zero dependencies, zero HTTP endpoints, zero new imports from the host.
  *
@@ -1262,7 +1265,12 @@ export function createConfigTool(deps = {}) {
         // The last fence: no value of a referenced credential can reach the
         // answer, whatever a probe or a validator error happened to quote.
         const values = secretValuesOf(deps, input)
-        return /** @type {object} */ (scrubSecretValues(split, values))
+        // The host's `snapshotToolValue` accepts only lossless JSON: an own
+        // enumerable `undefined` (or a non-finite number) anywhere in the
+        // answer makes the whole tool call fail with INVALID_TOOL_OUTPUT.
+        // `scrubSecretValues` only round-trips when it has secrets to remove,
+        // so make the round trip unconditional here instead of relying on it.
+        return losslessEnvelope(scrubSecretValues(split, values))
       } catch (error) {
         const message = error instanceof SourcesConfigError
           ? error.message
@@ -1272,6 +1280,26 @@ export function createConfigTool(deps = {}) {
         return fail(CONFIG_ERROR_CODES.INTERNAL, message)
       }
     },
+  }
+}
+
+/**
+ * Make an answer lossless JSON before the host snapshots it.
+ *
+ * `JSON.stringify` drops an own enumerable `undefined` property and turns a
+ * non-finite number or `-0` into a plain JSON value; parsing the text back
+ * therefore yields exactly the value the host's `walkJsonValue` accepts. A
+ * payload that cannot be serialized at all falls back to a schema-valid
+ * failure envelope rather than crashing the tool call.
+ *
+ * @param {unknown} value - the answer after redaction
+ * @returns {object} the lossless answer
+ */
+function losslessEnvelope(value) {
+  try {
+    return /** @type {object} */ (JSON.parse(JSON.stringify(value)))
+  } catch {
+    return fail(CONFIG_ERROR_CODES.INTERNAL, 'the configuration answer could not be serialized')
   }
 }
 
