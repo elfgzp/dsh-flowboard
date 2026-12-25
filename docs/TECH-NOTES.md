@@ -255,3 +255,81 @@ rm -rf "$DSH_HOME"
 - **⑤ 端口与 host 要自己探测**：上面的 `127.0.0.1:$PORT` 只绑回环，
   换机器时不要写别人的内网地址。
 
+## 对话配置在隔离实例里的可用性（P7 实测）
+
+这一节记录**只看代码读不出来、但在真实宿主上照着做就能跑**的 `flowboard_config`
+契约；配合 [使用说明 · 用对话配置](USER-GUIDE.md#8-用对话配置) 的截图 09–14。
+
+### 工具与技能的宿主侧证据
+
+`skills/list` 是带 `sessionId` 的 typert Remote，信封形状与 `session/list` 不同：
+
+```sh
+curl -s -b "$DSH_HOME/c.txt" -X POST "http://127.0.0.1:$PORT/api/skills/list" \
+  -H 'content-type: application/json' \
+  -d '{"type":"client-request","rpcId":"sk1","method":"skills/list",
+       "payload":{"args":{"request":{"sessionId":"<sessionId>"}}}}'
+```
+
+`args` 里**没有** `_request`；写 `_request` 会得到
+`gateway/arguments-invalid: ... missing "request"; unexpected "_request"`。
+返回值 `result.value.skills[]` 带 `name` / `description` / `modelInvocable` / `path`：
+`flowboard-config` 与 `flowboard-intranet-source` 都是 `modelInvocable: true`，
+且 `path` 为 `null`——它们由手写 provider（`createSkillProvider`）从包内
+`skills/<name>/SKILL.md` 读进来，不是文件系统 provider。
+
+工具注册看 `session/events` 的 `request/header`：`header.tools[]` 里同时出现
+`flowboard_config` 与 `flowboard_report`，前者的 `parameters.properties.action.enum`
+恰好 15 个封闭动作；`parameters.properties` 只有 `action` / `id` / `name` /
+`source` / `definition` / `override` / `enabled` / `confirm` / `limit` / `flowId`。
+`/flowboard-config` 斜杠调用（`commands/execute` 或 `session/prompt`）会把
+`<skill_content name="flowboard-config">` 注入 `user/message`，证明技能可载入。
+
+`session/create` 的 `request.agentPreset` 决定会话的工具组合；`standard`
+预设下 `flowboard_config` 可见。`session/selectModel` 要求模型已在
+`models/catalog` 的 `routableProviders` 里：经 `settings/update` 写
+`llm-pi-ai` 的 provider（`apiKeyEnv` 只放变量名）并写
+`agent-default-model` 后，新会话的 `request/header.config` 才会用该路由；
+否则每轮以 `MISSING_CREDENTIAL` 结束，工具一次都调不起来。
+
+### 可复制的验证命令
+
+```sh
+DSH_HOME=/tmp/dsh-fb-p7
+PORT=10092
+BASE="http://127.0.0.1:$PORT"
+
+# 面板 API（带浏览器登录 cookie；agent 不能自己 curl 这些路径）
+curl -s -b "$DSH_HOME/c.txt" "$BASE/flowboard/api/source-kinds"   # 6 个 kind
+curl -s -b "$DSH_HOME/c.txt" "$BASE/flowboard/api/workflows"      # 含对话新建流程
+curl -s -b "$DSH_HOME/c.txt" -X POST "$BASE/flowboard/api/sources/<id>/test" \
+  -H 'content-type: application/json' -d '{}'                     # 只读探针
+tail -20 "$DSH_HOME/state/flowboard/audit.jsonl"                  # 事件链路
+
+# 凭据不落盘：逐个取启动环境值做字面量比对，结果应为 0
+python3 - <<'PY'
+vals=[l.split('=',1)[1].strip() for l in open('/tmp/dsh-fb-p7/.env.start') if '=' in l]
+files=['/tmp/dsh-fb-p7/config/flowboard/sources.json',
+       '/tmp/dsh-fb-p7/data/flowboard/state.json',
+       '/tmp/dsh-fb-p7/state/flowboard/audit.jsonl']
+data=''.join(open(f).read() for f in files)
+print('TOTAL_OCCURRENCES=', sum(data.count(v) for v in vals))
+PY
+```
+
+### 坑
+
+- **⑥ `did not activate` 只出现在 stderr**：`--dump-config` exit=0 且 stderr 空
+  不代表插件好了。挂 `@deepseek-ai/dsh-web-app`、手写 `webhook-runtime` insert、
+  装齐三只插件后实测 `did not activate=0`、HTTP 401（换 cookie 后 200）。
+- **⑦ `flowboard_config` 的模型侧渲染只给一句 `succeeded.`**：信封里的 `data`
+  （归一化定义、探针 `ok/status/total/error`）不进工具结果文本。要核对状态得
+  用 `list_sources` / `list_workflows` / `list_events` 或看面板；探针失败时外层
+  仍是 `ok: true`，得读 `data.probe.error.code`。已列入使用说明的优化点 O1/O2。
+- **⑧ 凭据链与 `.env.start`**：`resolveGatewayToken` 的顺序是
+  `ctx.flowboardSources.resolveCredential(name)` → 进程环境变量 →
+  私有适配器在用户目录下约定的凭据文件（mode 600）。隔离实例用启动环境注入、
+  `.env.start` mode 600；值不进 `sources.json` / `state.json` / `audit.jsonl`，
+  也不进截图与文档。
+- **⑨ 首次轮询只建基线**：`condition` 用 `changed` 时第一次不产事件，
+  「事件数 0 / 最近事件 从未」不是配置失败，别重复建来源。
