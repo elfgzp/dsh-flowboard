@@ -33,6 +33,19 @@ dsh plugin --profile web add @deepseek-ai/dsh-webhook@0.3.0-rc.2
 
 最后重启 DSH。
 
+`dsh plugin add` 需要 PATH 里有 `pnpm`。只有 corepack 的环境可以先做一个 shim：
+
+```sh
+mkdir -p ~/.local/bin
+printf '#!/bin/sh\nexec corepack pnpm "$@"\n' > ~/.local/bin/pnpm
+chmod +x ~/.local/bin/pnpm
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+模型适配器由 DSH 自己提供（`dsh-llm-pi-ai` 等）；本插件只负责在事件到达时创建原生会话，
+不注册任何模型 provider。若某台机器上没有可用的模型 adapter，会话能建出来但回合会以
+`NO_ADAPTER` 结束，按设计转人工（`report_missing`），其余来源照常工作。
+
 ## 快速使用
 
 面板左侧栏点击「流程看板」→「来源」Tab 的「手动触发」表单；或本机回环 POST：
@@ -159,6 +172,7 @@ curl -X POST http://127.0.0.1:<port>/flowboard/ingest \
 
 | 现象 | 根因 | 处理 |
 | --- | --- | --- |
+| 启动时报 `startup failed: required plugins did not activate` 或 `Cannot find package` | profile 的 `pnpm-workspace.yaml` 缺 `allowBuilds`，或 `dsh plugin add` 时 PATH 里没有 `pnpm` | 用上面的 pnpm shim；在 `pnpm-workspace.yaml` 加 `allowBuilds: { node-pty: true, koffi: true, protobufjs: true, "@deepseek-ai/dsh-subprocess-local": true }` |
 | 面板所有 API 返回 **503 `authentication_unavailable`** | 插件没注入 `connection.authentication`，宿主 `connection.admit()` 读不到凭据校验器 | 注入列表补上 `connection.authentication` |
 | 面板不出现 | bundle 没进 `dsh.profile.bundles`，或忘了安装后重启 | 检查 profile 配置并重启 |
 | 审计里有 `flow.step_started`，但**原生会话列表里没有对应会话** | `index.js` 没在 `ctx.webhookRuntime` 注册 `kind: 'dsh-flowboard'` 的规则，dispatch 被静默丢弃 | 注册规则，`run()` 把交付事件映射成 `WebhookSessionRequest` |
