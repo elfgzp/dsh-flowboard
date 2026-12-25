@@ -10,17 +10,21 @@
  *   （相对流程文件所在目录解析，禁止绝对路径与 `..` 穿越）。
  * - 失败归因词表固定四个值：`product` / `test` / `environment` / `unknown`。
  * - 生效定义 = 系统定义叠加用户覆盖的**差异字段**，在内存里合成，**永不回写系统文件**。
+ * - 另有一条**用户自建完整流程**通道：`$DSH_HOME/config/flowboard/flows/`，
+ *   一个 `.json` 就是一条完整流程，走与系统流程完全相同的十条规则校验；
+ *   详见 `docs/adr/0009-user-authored-flows.md`。它与覆盖通道互不相干。
  *
  * ## 导出 API（供 P1-6 执行器 / P1-9 面板调用）
  *
- * - `loadFlows({ systemDir, userDir })` → `{ flows: Map<string, FlowSpec>, errors: FlowError[] }`
- *   扫描两个目录，返回**全部通过校验**的流程；任何一条流程校验失败，
+ * - `loadFlows({ systemDir, userDir, customDir })` → `{ flows: Map<string, FlowSpec>, errors: FlowError[] }`
+ *   按 system → custom → user-overrides 顺序扫描，返回**全部通过校验**的流程；任何一条流程校验失败，
  *   都不进 `flows`，只出现在 `errors` 里（带 `file` / `flow` / `rule` / `message`）。
  * - `validateFlowSpec(raw, options)` → `{ ok, spec, errors }`
  *   校验一份流程定义。`options`：`{ source, file, baseDir, allowBoundedCycles }`。
  * - `applyFlowOverride(systemSpec, overrideRaw, options)` → `{ ok, spec, errors }`
  *   把一份用户覆盖叠加到已通过校验的系统流程上。
- * - `defaultSystemFlowsDir()` / `defaultUserFlowsDir(env)` → 内置流程目录与用户覆盖目录的默认位置。
+ * - `defaultSystemFlowsDir()` / `defaultUserFlowsDir(env)` / `defaultCustomFlowsDir(env)`
+ *   → 内置流程目录、用户覆盖目录与用户自建流程目录的默认位置。
  * - 常量：`FLOW_FIELDS`、`STEP_FIELDS`、`FAILURE_KINDS`、`DONE`、
  *   `FLOW_NAME_PATTERN`、`STEP_NAME_PATTERN`、`TIMEOUT_PATTERN`、以及三个默认值。
  *
@@ -138,7 +142,7 @@ const TIMEOUT_UNITS = Object.freeze({ ms: 1, s: 1000, m: 60_000, h: 3_600_000 })
 
 /**
  * @typedef {object} FlowError
- * @property {'system'|'user'} source 出错定义的来源：系统目录还是用户覆盖目录
+ * @property {'system'|'user'} source 出错定义的来源：系统目录还是用户目录（覆盖或自建流程）
  * @property {string|null} file 出错文件绝对路径
  * @property {string|null} flow 出错的流程名（能确定时）
  * @property {string} rule 规则标识，例如 `name` / `chain` / `unknown-field`
@@ -168,7 +172,7 @@ const TIMEOUT_UNITS = Object.freeze({ ms: 1, s: 1000, m: 60_000, h: 3_600_000 })
  * @property {string} entry 入口步骤名
  * @property {Record<string, FlowStep>} steps 步骤跳转表
  * @property {string|null} file 定义文件绝对路径
- * @property {'system'|'user'} source 生效定义来源
+ * @property {'system'|'user'} source 生效定义来源（自建流程记为 `user`）
  * @property {string|null} overrideFile 生效的用户覆盖文件绝对路径（没有覆盖时为 null）
  * @property {string|null} baseDir 定义文件所在目录
  */
@@ -1489,20 +1493,26 @@ function readJsonFile(file, source, errors) {
 }
 
 /**
- * 加载全部流程：系统目录 + 用户覆盖目录。
+ * 加载全部流程：系统目录 + 用户自建流程目录 + 用户覆盖目录。
  *
- * 加载顺序：先系统目录，再用户覆盖目录；同名流程由覆盖目录接管。
+ * 加载顺序：先系统目录，再用户自建流程目录，最后用户覆盖目录。
+ * 自建目录里每个 `.json` 是一份**完整流程定义**，走完整 `validateFlowSpec`
+ * （十条规则全跑），`prompt_file` 相对自建目录解析；与系统流程同名时报
+ * `duplicate-flow` 并跳过，系统流程不受任何影响。
+ * 覆盖仍只对**系统流程**生效（`systemFlows` 只收录系统目录产物），行为零变化；
  * 生效定义在内存里合成，**系统文件一个字节都不会被改**。
  *
  * @param {object} [options] - 加载选项
  * @param {string|null} [options.systemDir=null] - 系统流程目录
  * @param {string|null} [options.userDir=null] - 用户覆盖目录
+ * @param {string|null} [options.customDir=null] - 用户自建完整流程目录
  * @param {boolean} [options.allowBoundedCycles=true] - 是否允许被 `max_runs` 约束的有界环
  * @returns {{ flows: Map<string, FlowSpec>, errors: FlowError[] }} 生效流程与错误列表
  */
 export function loadFlows(options = {}) {
   const systemDir = options.systemDir ?? null
   const userDir = options.userDir ?? null
+  const customDir = options.customDir ?? null
   const allowBoundedCycles = options.allowBoundedCycles ?? true
 
   /** @type {Map<string, FlowSpec>} */
@@ -1533,6 +1543,61 @@ export function loadFlows(options = {}) {
       if (!result.ok || result.spec === null) continue
       flows.set(result.spec.name, result.spec)
       systemFlows.set(result.spec.name, result.spec)
+    }
+  }
+
+  if (typeof customDir === 'string' && customDir !== '') {
+    const listed = listFlowFiles(customDir)
+    if (listed.error !== null) {
+      // 自建流程目录不存在是常态（还没创建过流程），不算错误。
+      if (listed.error.code !== 'ENOENT') {
+        errors.push({
+          source: 'user',
+          file: customDir,
+          flow: null,
+          rule: 'directory',
+          ruleNumber: null,
+          path: null,
+          message: `用户自建流程目录无法读取：${listed.error.message}`,
+        })
+      }
+    }
+    for (const file of listed.files) {
+      const fileStem = basename(file, '.json')
+      // 规则 1 由 validateFlowSpec 统一判定（含 name 与文件名一致），
+      // 但非法文件名会先让 fileStem 无法成为合法流程名，这里单独报一条。
+      if (!FLOW_NAME_PATTERN.test(fileStem)) {
+        errors.push({
+          source: 'user',
+          file,
+          flow: fileStem,
+          rule: 'name',
+          ruleNumber: 1,
+          path: 'file',
+          message: `自建流程文件名 "${fileStem}" 必须匹配 ${FLOW_NAME_PATTERN.source}`,
+        })
+        continue
+      }
+      const raw = readJsonFile(file, 'user', errors)
+      if (raw === null) continue
+      // 与系统流程同名：系统定义优先，自建文件整体跳过，绝不覆盖系统。
+      if (systemFlows.has(fileStem)) {
+        errors.push({
+          source: 'user',
+          file,
+          flow: fileStem,
+          rule: 'duplicate-flow',
+          ruleNumber: null,
+          path: 'name',
+          message: `自建流程 "${fileStem}" 与系统流程同名：请使用另一个流程名`,
+        })
+        continue
+      }
+      // 完整定义，十条规则全跑；baseDir 由 file 推出，prompt_file 相对自建目录解析。
+      const result = validateFlowSpec(raw, { source: 'user', file, allowBoundedCycles })
+      errors.push(...result.errors)
+      if (!result.ok || result.spec === null) continue
+      flows.set(result.spec.name, result.spec)
     }
   }
 
@@ -1627,8 +1692,25 @@ export function defaultUserFlowsDir(env = process.env) {
   return flowboardPaths().userFlowsDir
 }
 
+/**
+ * 用户自建完整流程目录：`$DSH_HOME/config/flowboard/flows/`。
+ *
+ * 与 `defaultUserFlowsDir` 同一套 home 解析；目录在 `config` 类目下，
+ * 与随包发布、只读的 `flows/` 系统目录是两个不同的位置。
+ *
+ * @param {Record<string, string|undefined>} [env=process.env] - 环境变量来源
+ * @returns {string} 目录绝对路径
+ */
+export function defaultCustomFlowsDir(env = process.env) {
+  const configured = env?.DSH_HOME
+  if (typeof configured === 'string' && configured.trim() !== '') {
+    return join(resolve(configured.trim()), 'config', 'flowboard', 'flows')
+  }
+  return flowboardPaths().customFlowsDir
+}
+
 /* -------------------------------------------------------------------------- *
- * The user override directory: a read/write port for the panel
+ * The user directories: read/write ports for the panel
  * -------------------------------------------------------------------------- */
 
 /**
@@ -1714,6 +1796,108 @@ export function createFlowOverrideStore(dir) {
 
     /**
      * Drop one override file; used to undo a customization with `{}`.
+     *
+     * @param {string} name - the workflow name
+     * @returns {Promise<boolean>} true when a file was removed
+     */
+    async remove(name) {
+      const file = fileOf(name)
+      if (file === null) return false
+      try {
+        await fsp.rm(file)
+        return true
+      } catch (error) {
+        if (error?.code === 'ENOENT') return false
+        throw error
+      }
+    },
+  }
+}
+
+/**
+ * Create the read/write port of one user-authored flow directory.
+ *
+ * This is the third channel: unlike `createFlowOverrideStore`, the files here
+ * hold **complete** FlowSpec definitions, not difference fields. One file per
+ * workflow: `fileOf(name)` answers `<dir>/<name>.json`, and the name is
+ * checked against the same closed literal `FLOW_NAME_PATTERN` the loader uses,
+ * so a caller can never turn `:name` into a path traversal or point the port
+ * at the system flow directory. The port only knows `dir`.
+ *
+ * `write()` is an atomic replacement (a sibling temporary file renamed over
+ * the target) so a reader sees either the old definition or the new one, and
+ * never a partial file. `read()` reports a missing file as `null`: a workflow
+ * that has not been authored yet is the normal case, not an error.
+ *
+ * @param {string} dir - absolute path of the user-authored flow directory
+ * @returns {{
+ *   dir: string,
+ *   fileOf: (name: string) => string | null,
+ *   read: (name: string) => Promise<{ ok: true, raw: object | null, file: string } | { ok: false, message: string }>,
+ *   write: (name: string, raw: object) => Promise<{ file: string, raw: object }>,
+ *   remove: (name: string) => Promise<boolean>,
+ * }} the port
+ */
+export function createFlowSpecStore(dir) {
+  const root = typeof dir === 'string' ? resolve(dir) : ''
+
+  /**
+   * @param {string} name - the workflow name
+   * @returns {string | null} the definition file, or null for an illegal name
+   */
+  function fileOf(name) {
+    if (root === '' || typeof name !== 'string' || !FLOW_NAME_PATTERN.test(name)) return null
+    return join(root, `${name}.json`)
+  }
+
+  return {
+    dir: root,
+    fileOf,
+
+    /**
+     * Read one authored definition file.
+     *
+     * @param {string} name - the workflow name
+     * @returns {Promise<{ ok: true, raw: object | null, file: string } | { ok: false, message: string }>} the read result
+     */
+    async read(name) {
+      const file = fileOf(name)
+      if (file === null) return { ok: false, message: `illegal workflow name: ${name}` }
+      let text
+      try {
+        text = await fsp.readFile(file, 'utf8')
+      } catch (error) {
+        if (error?.code === 'ENOENT') return { ok: true, raw: null, file }
+        return { ok: false, message: `flow file could not be read: ${error instanceof Error ? error.message : String(error)}` }
+      }
+      try {
+        const raw = JSON.parse(text)
+        if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+          return { ok: false, message: 'flow file must hold a JSON object' }
+        }
+        return { ok: true, raw, file }
+      } catch (error) {
+        return { ok: false, message: `flow file is not valid JSON: ${error instanceof Error ? error.message : String(error)}` }
+      }
+    },
+
+    /**
+     * Write one complete definition atomically.
+     *
+     * @param {string} name - the workflow name
+     * @param {object} raw - the complete FlowSpec object
+     * @returns {Promise<{ file: string, raw: object }>} the written file and content
+     */
+    async write(name, raw) {
+      const file = fileOf(name)
+      if (file === null) throw new Error(`illegal workflow name: ${name}`)
+      const text = `${JSON.stringify(raw, null, 2)}\n`
+      await atomicWrite(file, text)
+      return { file, raw }
+    },
+
+    /**
+     * Drop one authored definition file.
      *
      * @param {string} name - the workflow name
      * @returns {Promise<boolean>} true when a file was removed

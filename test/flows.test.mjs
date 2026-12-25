@@ -13,13 +13,15 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
   applyFlowOverride,
+  createFlowSpecStore,
+  defaultCustomFlowsDir,
   defaultSystemFlowsDir,
   defaultUserFlowsDir,
   loadFlows,
@@ -32,6 +34,7 @@ import {
   FLOW_FIELDS,
   STEP_FIELDS,
 } from '../src/lib/flows.js'
+import { CUSTOM_FLOWS_DIR_NAME, flowboardPaths } from '../src/lib/paths.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PACKAGE_ROOT = join(HERE, '..')
@@ -542,6 +545,14 @@ test('the default user directory sits under the harness home', () => {
   assert.equal(defaultUserFlowsDir({ DSH_HOME: '/tmp/harness-home' }), '/tmp/harness-home/config/flowboard/user-flows')
 })
 
+test('the default custom flow directory sits under the config category, next to the overrides', () => {
+  assert.equal(defaultCustomFlowsDir({ DSH_HOME: '/tmp/harness-home' }), '/tmp/harness-home/config/flowboard/flows')
+  assert.equal(CUSTOM_FLOWS_DIR_NAME, 'flows')
+  const paths = flowboardPaths({ get: () => () => '/tmp/harness-home' })
+  assert.equal(paths.customFlowsDir, '/tmp/harness-home/config/flowboard/flows')
+  assert.notEqual(paths.customFlowsDir, paths.systemFlowsDir)
+})
+
 /* -------------------------------------------------------------------------- *
  * User overrides
  * -------------------------------------------------------------------------- */
@@ -895,6 +906,303 @@ test('a missing user override directory is not an error', () => {
     const { flows, errors } = loadFlows({ systemDir, userDir: join(dir, 'no-such-dir') })
     assert.equal(flows.size, 1)
     assert.deepEqual(errors, [])
+  } finally {
+    cleanup()
+  }
+})
+
+/* -------------------------------------------------------------------------- *
+ * User-authored complete flows (the third channel)
+ * -------------------------------------------------------------------------- */
+
+/**
+ * Build a three-directory fixture for the custom channel tests.
+ *
+ * @returns {{ dir: string, systemDir: string, customDir: string, userDir: string, cleanup: () => void }} the fixture
+ */
+function customFixture() {
+  const { dir, cleanup } = tempDir()
+  return {
+    dir,
+    systemDir: join(dir, 'system'),
+    customDir: join(dir, 'custom'),
+    userDir: join(dir, 'user'),
+    cleanup,
+  }
+}
+
+/**
+ * A reasonable, healthy authored flow plus a companion second healthy flow.
+ *
+ * @param {string} name - the flow name
+ * @returns {object} the raw definition
+ */
+function authoredFlow(name = 'my-flow') {
+  return {
+    name,
+    entry: 'work',
+    steps: {
+      work: { prompt: `do ${name}`, on_pass: 'done' },
+    },
+  }
+}
+
+/**
+ * Write a complete flow definition into a directory.
+ *
+ * @param {string} dir - the target directory
+ * @param {string} name - the file stem
+ * @param {object} raw - the raw definition
+ * @returns {string} the written file path
+ */
+function writeFlow(dir, name, raw) {
+  const file = join(dir, `${name}.json`)
+  writeFile(file, JSON.stringify(raw, null, 2))
+  return file
+}
+
+test('a legal custom flow loads with the full spec, and a missing custom directory is not an error', () => {
+  const { systemDir, customDir, cleanup } = customFixture()
+  try {
+    writeFlow(systemDir, 'demo-flow', validFlow())
+    writeFlow(customDir, 'my-flow', authoredFlow())
+    writeFile(join(customDir, 'prompts', 'work.md'), '# work\n')
+    const withPromptFile = authoredFlow('prompt-file-flow')
+    delete withPromptFile.steps.work.prompt
+    withPromptFile.steps.work.prompt_file = 'prompts/work.md'
+    writeFlow(customDir, 'prompt-file-flow', withPromptFile)
+
+    const { flows, errors } = loadFlows({ systemDir, customDir })
+    assert.deepEqual(errors, [])
+    assert.deepEqual([...flows.keys()].sort(), ['demo-flow', 'my-flow', 'prompt-file-flow'])
+    const mine = flows.get('my-flow')
+    assert.equal(mine.source, 'user')
+    assert.equal(mine.entry, 'work')
+    assert.equal(mine.steps.work.prompt, 'do my-flow')
+    assert.equal(mine.steps.work.on_pass, DONE)
+    assert.equal(mine.steps.work.max_runs, DEFAULT_MAX_RUNS)
+    assert.equal(mine.steps.work.timeout, DEFAULT_TIMEOUT)
+    assert.equal(mine.file, join(customDir, 'my-flow.json'))
+    assert.equal(mine.baseDir, customDir)
+    assert.equal(mine.overrideFile, null)
+    assert.equal(
+      flows.get('prompt-file-flow').steps.work.resolvedPromptFile,
+      join(customDir, 'prompts', 'work.md'),
+      'prompt_file resolves relative to the custom directory',
+    )
+
+    const absent = loadFlows({ systemDir, customDir: join(customDir, 'no-such-dir') })
+    assert.deepEqual(absent.errors, [])
+    assert.equal(absent.flows.size, 1)
+  } finally {
+    cleanup()
+  }
+})
+
+test('a custom flow cannot shadow a system flow: duplicate-flow, and the system definition is untouched', () => {
+  const { systemDir, customDir, userDir, cleanup } = customFixture()
+  try {
+    writeFlow(systemDir, 'demo-flow', validFlow())
+    const systemText = readFileSync(join(systemDir, 'demo-flow.json'), 'utf8')
+    writeFlow(customDir, 'demo-flow', authoredFlow('demo-flow'))
+    writeFlow(customDir, 'my-flow', authoredFlow())
+    writeFile(join(userDir, 'demo-flow.json'), JSON.stringify({ steps: { fix: { max_runs: 7 } } }))
+
+    const { flows, errors } = loadFlows({ systemDir, customDir, userDir })
+    const duplicate = errors.filter((error) => error.rule === 'duplicate-flow')
+    assert.equal(duplicate.length, 1)
+    assert.equal(duplicate[0].flow, 'demo-flow')
+    assert.equal(duplicate[0].file, join(customDir, 'demo-flow.json'))
+    assert.equal(
+      flows.get('demo-flow').steps.work,
+      undefined,
+      'the authored definition must not replace the system one',
+    )
+    assert.equal(flows.get('demo-flow').entry, 'review')
+    assert.equal(
+      flows.get('demo-flow').steps.fix.max_runs,
+      7,
+      'the override still applies to the system flow',
+    )
+    assert.ok(flows.has('my-flow'), 'a sibling custom flow is unaffected')
+    assert.equal(readFileSync(join(systemDir, 'demo-flow.json'), 'utf8'), systemText)
+  } finally {
+    cleanup()
+  }
+})
+
+test('an illegal custom flow is isolated: it is refused, and its siblings plus the system flows load', () => {
+  const { systemDir, customDir, userDir, cleanup } = customFixture()
+  try {
+    writeFlow(systemDir, 'demo-flow', validFlow())
+    writeFile(join(userDir, 'demo-flow.json'), JSON.stringify({ steps: { fix: { max_runs: 9 } } }))
+    writeFlow(customDir, 'healthy-flow', authoredFlow('healthy-flow'))
+    writeFlow(customDir, 'another-flow', authoredFlow('another-flow'))
+
+    // Each case: a bad definition plus the rule that must reject it.
+    const cases = [
+      ['unknown-field', { ...authoredFlow('unknown-field'), rogue: 1 }, 'unknown-field', 10],
+      ['bad-entry', { ...authoredFlow('bad-entry'), entry: 'ghost' }, 'entry', 2],
+      ['bad-target', { ...authoredFlow('bad-target'), steps: { work: { prompt: 'x', on_pass: 'ghost' } } }, 'target', 3],
+      [
+        'unbounded-cycle',
+        {
+          name: 'unbounded-cycle',
+          entry: 'a',
+          steps: {
+            a: { prompt: 'x', on_pass: 'b' },
+            b: { prompt: 'x', on_pass: 'a' },
+          },
+        },
+        'chain-cycle',
+        4,
+      ],
+      [
+        'traversal',
+        {
+          name: 'traversal',
+          entry: 'work',
+          steps: { work: { prompt_file: '../outside.md', on_pass: 'done' } },
+        },
+        'prompt-file',
+        7,
+      ],
+    ]
+    for (const [stem, raw] of cases) writeFlow(customDir, stem, raw)
+    writeFile(join(customDir, 'outside.md'), '# outside\n')
+
+    // Symbolic-link escape: `escape.md` is a link inside the custom directory
+    // that resolves to a file outside it, so the realpath check must reject it.
+    writeFile(join(dirname(customDir), 'outside-target.md'), '# outside target\n')
+    symlinkSync(join(dirname(customDir), 'outside-target.md'), join(customDir, 'escape.md'))
+    writeFlow(customDir, 'symlink-escape', {
+      name: 'symlink-escape',
+      entry: 'work',
+      steps: { work: { prompt_file: 'escape.md', on_pass: 'done' } },
+    })
+
+    const { flows, errors } = loadFlows({ systemDir, customDir, userDir })
+    for (const [stem, , rule, ruleNumber] of cases) {
+      assert.equal(flows.has(stem), false, `${stem} must be refused`)
+      assert.ok(
+        errors.some((error) => error.file === join(customDir, `${stem}.json`) && error.rule === rule && error.ruleNumber === ruleNumber),
+        `${stem} must report ${rule} (rule ${ruleNumber}): ${JSON.stringify(errors.map((e) => e.rule))}`,
+      )
+    }
+    assert.equal(flows.has('symlink-escape'), false)
+    assert.ok(
+      errors.some((error) => error.flow === 'symlink-escape' && error.rule === 'prompt-file'),
+      'the symbolic-link escape must be reported',
+    )
+
+    // Isolation: every other flow is still usable, including the overridden one.
+    assert.deepEqual(
+      [...flows.keys()].sort(),
+      ['another-flow', 'demo-flow', 'healthy-flow'],
+    )
+    assert.equal(flows.get('demo-flow').steps.fix.max_runs, 9)
+    assert.equal(flows.get('healthy-flow').steps.work.on_pass, DONE)
+  } finally {
+    cleanup()
+  }
+})
+
+test('a custom flow whose name disagrees with its file name is refused by rule 1', () => {
+  const { systemDir, customDir, cleanup } = customFixture()
+  try {
+    writeFlow(systemDir, 'demo-flow', validFlow())
+    writeFlow(customDir, 'on-disk-name', authoredFlow('different-name'))
+    writeFlow(customDir, 'healthy-flow', authoredFlow('healthy-flow'))
+
+    const { flows, errors } = loadFlows({ systemDir, customDir })
+    assert.equal(flows.has('on-disk-name'), false)
+    assert.equal(flows.has('different-name'), false)
+    assert.ok(
+      errors.some((error) => error.rule === 'name' && error.ruleNumber === 1 && error.file.endsWith('on-disk-name.json')),
+      JSON.stringify(errors),
+    )
+    assert.ok(flows.has('healthy-flow'), 'a sibling custom flow is unaffected')
+  } finally {
+    cleanup()
+  }
+})
+
+test('an illegal custom file name is reported and refused', () => {
+  const { systemDir, customDir, cleanup } = customFixture()
+  try {
+    writeFlow(systemDir, 'demo-flow', validFlow())
+    writeFlow(customDir, '../evil', authoredFlow('evil'))
+    writeFlow(customDir, 'UPPER', authoredFlow('UPPER'))
+    writeFlow(customDir, 'healthy-flow', authoredFlow('healthy-flow'))
+
+    const { flows, errors } = loadFlows({ systemDir, customDir })
+    assert.equal(errors.some((error) => error.rule === 'name' && error.ruleNumber === 1), true)
+    assert.ok(flows.has('demo-flow'))
+    assert.ok(flows.has('healthy-flow'))
+    assert.equal(flows.size, 2)
+  } finally {
+    cleanup()
+  }
+})
+
+test('an override never applies to a custom flow, only to a system flow', () => {
+  const { systemDir, customDir, userDir, cleanup } = customFixture()
+  try {
+    writeFlow(systemDir, 'demo-flow', validFlow())
+    writeFlow(customDir, 'my-flow', authoredFlow())
+    writeFile(join(userDir, 'my-flow.json'), JSON.stringify({ steps: { work: { max_runs: 3 } } }))
+
+    const { flows, errors } = loadFlows({ systemDir, customDir, userDir })
+    assert.ok(errors.some((error) => error.rule === 'override-unknown-flow' && error.flow === 'my-flow'))
+    assert.equal(flows.get('my-flow').steps.work.max_runs, DEFAULT_MAX_RUNS)
+    assert.equal(flows.get('demo-flow').steps.fix.max_runs, 2, 'the system flow keeps its own shipped value')
+  } finally {
+    cleanup()
+  }
+})
+
+/* -------------------------------------------------------------------------- *
+ * The user-authored flow read/write port
+ * -------------------------------------------------------------------------- */
+
+test('createFlowSpecStore writes atomically, reads back, and reports a missing flow as null', async () => {
+  const { systemDir, customDir, cleanup } = customFixture()
+  try {
+    writeFlow(systemDir, 'demo-flow', validFlow())
+    const store = createFlowSpecStore(customDir)
+    assert.equal(store.dir, customDir)
+    const missing = await store.read('not-yet')
+    assert.equal(missing.ok, true)
+    assert.equal(missing.raw, null)
+    assert.equal(missing.file, join(customDir, 'not-yet.json'))
+
+    const raw = authoredFlow()
+    const written = await store.write('my-flow', raw)
+    assert.equal(written.file, join(customDir, 'my-flow.json'))
+    assert.deepEqual(written.raw, raw)
+    assert.equal(readFileSync(written.file, 'utf8'), `${JSON.stringify(raw, null, 2)}\n`)
+
+    const readBack = await store.read('my-flow')
+    assert.deepEqual(readBack.raw, raw)
+
+    // The port's output is a complete definition the loader accepts.
+    const { flows, errors } = loadFlows({ systemDir, customDir })
+    assert.deepEqual(errors, [])
+    assert.equal(flows.get('my-flow').steps.work.on_pass, DONE)
+
+    // Atomic replacement: no sibling temporary file survives the write.
+    const siblings = readdirSync(customDir)
+    assert.deepEqual(siblings, ['my-flow.json'])
+
+    await assert.rejects(() => store.write('../escape', raw), /illegal workflow name/)
+    assert.equal(store.fileOf('../../etc/passwd'), null)
+    assert.equal(store.fileOf('a/b'), null)
+    assert.equal(store.fileOf(''), null)
+    assert.equal(store.fileOf(undefined), null)
+    assert.equal(store.fileOf('ok-name'), join(customDir, 'ok-name.json'))
+    assert.equal(await store.remove('not-yet'), false)
+    assert.equal(await store.remove('my-flow'), true)
+    assert.equal((await store.read('my-flow')).raw, null)
   } finally {
     cleanup()
   }

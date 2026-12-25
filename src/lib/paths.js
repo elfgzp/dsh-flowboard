@@ -9,6 +9,7 @@
  * | Durable ledger | `$DSH_HOME/data/flowboard/state.json` | `data` | the running Flows are lost |
  * | Audit trail | `$DSH_HOME/state/flowboard/audit.jsonl` | `state` | only the history is lost |
  * | User flow overrides | `$DSH_HOME/config/flowboard/user-flows/` | `config` | the user's overrides are lost |
+ * | User-authored flows | `$DSH_HOME/config/flowboard/flows/` | `config` | the user's own flows are lost |
  * | System flow definitions | `<package>/flows/` | — (shipped, read-only) | the deployment is replaced |
  *
  * The split follows the harness rule that a record whose loss loses user work
@@ -38,6 +39,9 @@ export const AUDIT_FILE_NAME = 'audit.jsonl'
 
 /** Directory name of the user flow override directory inside the `config` category. */
 export const USER_FLOWS_DIR_NAME = 'user-flows'
+
+/** Directory name of the user-authored flow directory inside the `config` category. */
+export const CUSTOM_FLOWS_DIR_NAME = 'flows'
 
 /** Directory name of the system flow directory shipped inside the package. */
 export const SYSTEM_FLOWS_DIR_NAME = 'flows'
@@ -115,8 +119,8 @@ export function resolveDshHome(ctx) {
  * Resolve every path this plugin owns.
  *
  * The returned object is a pure description of locations; nothing is created
- * on disk. In particular the user flow directory is resolved but never
- * created: P1-1 only reads it.
+ * on disk. In particular the user flow directories are resolved but never
+ * created: the path layer only reads them.
  *
  * @param {import('@deepseek-ai/cordis').Context | undefined} ctx - plugin context, optional
  * @returns {{
@@ -124,6 +128,7 @@ export function resolveDshHome(ctx) {
  *   stateFile: string,
  *   auditFile: string,
  *   userFlowsDir: string,
+ *   customFlowsDir: string,
  *   systemFlowsDir: string,
  * }} the resolved locations
  */
@@ -139,6 +144,8 @@ export function flowboardPaths(ctx) {
     auditFile: path.join(home, 'state', FLOWBOARD_DIR, AUDIT_FILE_NAME),
     /** The user's own flow override directory (read-only in P1-1). */
     userFlowsDir: path.join(home, 'config', FLOWBOARD_DIR, USER_FLOWS_DIR_NAME),
+    /** The user's own complete flow definitions (never the shipped ones). */
+    customFlowsDir: path.join(home, 'config', FLOWBOARD_DIR, CUSTOM_FLOWS_DIR_NAME),
     /** The system flow definitions shipped with the package. */
     systemFlowsDir: SYSTEM_FLOWS_DIR,
   }
