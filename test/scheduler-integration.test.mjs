@@ -33,6 +33,9 @@ import { setTimeout as realSleep } from 'node:timers/promises'
 import test from 'node:test'
 
 import { apply } from '../index.js'
+import { createHttpPollSource } from '../src/lib/http-poll.js'
+import { sourceKindRegistry } from '../src/lib/source-kinds.js'
+import { registerBuiltinSourceKinds } from '../src/lib/builtin-kinds.js'
 
 /* -------------------------------------------------------------------------- *
  * Fixtures
@@ -153,6 +156,62 @@ function createFetch(document) {
     }
   }
   return { impl, calls }
+}
+
+/**
+ * Install a locally injected `fetch` for one test.
+ *
+ * The assembly takes its `fetch` from `globalThis` at source-creation time.
+ * Overwriting that global is a race with every other test the runner puts
+ * in this process, and Node's test runner does not serialize test files.
+ * Instead this re-registers the built-in kinds for the duration of one test,
+ * giving `http-poll` a `createPoller` that hands the fake `fetch` straight to
+ * the adapter — the same injection seam the scheduler exposes. Every other
+ * kind keeps its spec, and the registry is restored in `t.after`.
+ *
+ * @param {import('node:test').TestContext} t - the test context
+ * @param {Function} fetchImpl - the fake `fetch`
+ * @returns {void}
+ */
+function useLocalFetch(t, fetchImpl) {
+  const specs = sourceKindRegistry.list()
+  const httpPoll = specs.find((spec) => spec.kind === 'http-poll')
+  assert.ok(httpPoll, 'the built-in http-poll kind is registered')
+  sourceKindRegistry.dispose()
+  for (const spec of specs) {
+    sourceKindRegistry.register(
+      spec === httpPoll
+        ? { ...spec, createPoller: (def, deps) => createHttpPollSource(def, { ...deps, fetchImpl }) }
+        : spec,
+    )
+  }
+  t.after(() => {
+    sourceKindRegistry.dispose()
+    registerBuiltinSourceKinds()
+  })
+}
+
+/**
+ * Wait for the assembly's own pipeline to reach a predicate.
+ *
+ * The mocked clock does not freeze I/O: the ledger write, the audit append
+ * and the dispatch are real asynchronous work whose duration depends on the
+ * host's load. A fixed real sleep is only a guess at that duration, and a
+ * busy runner process can outlast it — the assertions then race the work.
+ * Polling a condition owned by the assembly removes the guess without
+ * weakening any assertion: the same assertions still run, on the same state,
+ * and an unreached condition fails with the original assertion message.
+ *
+ * @param {() => boolean} done - whether the pipeline reached the goal
+ * @param {number} [timeoutMs] - the real-time budget
+ * @returns {Promise<void>} resolves once the goal is reached or the budget is spent
+ */
+async function settleUntil(done, timeoutMs = 5000) {
+  const start = performance.now()
+  while (!done()) {
+    if (performance.now() - start >= timeoutMs) return
+    await realSleep(5)
+  }
 }
 
 /**
@@ -316,8 +375,7 @@ test('a polled event opens a flow through the assembly', async (t) => {
   ctx.get = (name) => (name === 'dshHomePath' ? () => home : undefined)
 
   const fetch = createFetch({ data: { items: [{ id: 'T-1', title: 'a build failed' }] } })
-  const previousFetch = globalThis.fetch
-  globalThis.fetch = fetch.impl
+  useLocalFetch(t, fetch.impl)
   try {
     apply(ctx, {})
 
@@ -332,7 +390,7 @@ test('a polled event opens a flow through the assembly', async (t) => {
     assert.equal(fetch.calls.length, 0, 'the start does not call the endpoint')
 
     mock.timers.tick(5000)
-    await settle()
+    await settleUntil(() => fetch.calls.length === 1 && deliveries.length === 1)
 
     assert.equal(fetch.calls.length, 1, 'the source is polled once the interval is over')
 
@@ -356,7 +414,6 @@ test('a polled event opens a flow through the assembly', async (t) => {
     const schedulerRecords = records.filter((record) => record.event === 'source.error')
     assert.equal(schedulerRecords.length, 0, 'a healthy source writes no error')
   } finally {
-    globalThis.fetch = previousFetch
     for (const effect of effects.splice(0)) effect.wrapped()
     fs.rmSync(home, { recursive: true, force: true })
   }
@@ -383,8 +440,7 @@ test('a source the panel disables stops being polled', async (t) => {
   ctx.get = (name) => (name === 'dshHomePath' ? () => home : undefined)
 
   const fetch = createFetch({ data: { items: [{ id: 'T-1' }] } })
-  const previousFetch = globalThis.fetch
-  globalThis.fetch = fetch.impl
+  useLocalFetch(t, fetch.impl)
   try {
     apply(ctx, {})
 
@@ -414,7 +470,6 @@ test('a source the panel disables stops being polled', async (t) => {
 
     assert.equal(fetch.calls.length, 1, 'the disabled source is never polled again')
   } finally {
-    globalThis.fetch = previousFetch
     for (const effect of effects.splice(0)) effect.wrapped()
     fs.rmSync(home, { recursive: true, force: true })
   }
