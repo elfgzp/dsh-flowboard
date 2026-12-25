@@ -44,14 +44,16 @@ import path from 'node:path'
 
 import { openAudit } from './src/lib/audit.js'
 import { bindFromSessionEvent } from './src/lib/bindings.js'
+import { createConfigTool } from './src/lib/config-tool.js'
 import { createExecutor, EXECUTOR_KIND } from './src/lib/executor.js'
-import { createFlowOverrideStore, loadFlows } from './src/lib/flows.js'
+import { createFlowOverrideStore, createFlowSpecStore, loadFlows } from './src/lib/flows.js'
 import { probeFsWatch } from './src/lib/fs-watch.js'
 import { probeHttpPoll } from './src/lib/http-poll.js'
 import { FLOWBOARD_DIR, flowboardPaths, resolveDshHome } from './src/lib/paths.js'
 import { createReportTool } from './src/lib/receipt.js'
 import { createRoutes } from './src/lib/routes.js'
 import { createScheduler } from './src/lib/scheduler.js'
+import { registerSkillProvider } from './src/lib/skill.js'
 import { createDefaultSourceRegistry } from './src/lib/sources.js'
 import { createSourcesConfigStore } from './src/lib/sources-config.js'
 import { sourceKindRegistry } from './src/lib/source-kinds.js'
@@ -169,6 +171,7 @@ function parseDurationMs(value) {
  * @param {unknown} env - the environment the configuration may read
  * @returns {{
  *   userFlowsDir: string | undefined,
+ *   customFlowsDir: string | undefined,
  *   defaultStepTimeout: number,
  *   maxConcurrentFlows: number,
  *   maxAuditBytes: number,
@@ -180,6 +183,7 @@ export function resolveConfig(config, env = process.env) {
   const source = isPlainObject(config) ? config : {}
 
   const userFlowsDir = readString(source.userFlowsDir)
+  const customFlowsDir = readString(source.customFlowsDir)
   const defaultStepTimeout =
     readPositiveInteger(source.defaultStepTimeout) ??
     parseDurationMs(source.defaultStepTimeout) ??
@@ -201,6 +205,7 @@ export function resolveConfig(config, env = process.env) {
 
   return {
     userFlowsDir,
+    customFlowsDir,
     defaultStepTimeout,
     maxConcurrentFlows,
     maxAuditBytes,
@@ -333,6 +338,7 @@ export function apply(ctx, config) {
     flows = loadFlows({
       systemDir: paths.systemFlowsDir,
       userDir: resolved.userFlowsDir ?? paths.userFlowsDir,
+      customDir: resolved.customFlowsDir ?? paths.customFlowsDir,
     })
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error)
@@ -519,7 +525,11 @@ export function apply(ctx, config) {
   // scheduler is told afterwards, so the running build agrees with the
   // file without a restart.
   const userFlowsDir = resolved.userFlowsDir ?? paths.userFlowsDir
+  const customFlowsDir = resolved.customFlowsDir ?? paths.customFlowsDir
   const flowOverrides = createFlowOverrideStore(userFlowsDir)
+  // The third channel: complete user-authored FlowSpec definitions. It is a
+  // sibling of `flowOverrides`, not a replacement for it.
+  const flowSpecs = createFlowSpecStore(customFlowsDir)
 
   /**
    * Reload the effective definitions after an override was saved.
@@ -531,7 +541,11 @@ export function apply(ctx, config) {
    * @returns {object} the reloaded definitions
    */
   function reloadFlows() {
-    const reloaded = loadFlows({ systemDir: paths.systemFlowsDir, userDir: userFlowsDir })
+    const reloaded = loadFlows({
+      systemDir: paths.systemFlowsDir,
+      userDir: userFlowsDir,
+      customDir: customFlowsDir,
+    })
     const specs = executor.getFlows()
     specs.clear()
     for (const [name, spec] of reloaded.flows) specs.set(name, spec)
@@ -559,6 +573,41 @@ export function apply(ctx, config) {
     reloadFlows,
   })
   ctx.effect(() => () => routes.dispose(), 'flowboard: routes')
+
+  // ⑪b The conversational configuration tool. It runs in the host process,
+  //     calling the same stores and validators the panel calls, so a source
+  //     or a workflow created in a conversation takes effect immediately.
+  //     The deps are live getters: `flows` is replaced in place by
+  //     `reloadFlows`, and the tool must always see the current object.
+  ctx.effect(
+    () =>
+      ctx.tools.register(
+        createConfigTool({
+          get ctx() { return ctx },
+          get logger() { return logger },
+          get store() { return store },
+          get audit() { return audit },
+          get flows() { return flows },
+          get executor() { return executor },
+          get sources() { return sources },
+          get sourcesConfig() { return notifyingSourcesConfig },
+          get flowOverrides() { return flowOverrides },
+          get flowSpecs() { return flowSpecs },
+          get customFlowsDir() { return customFlowsDir },
+          get userFlowsDir() { return userFlowsDir },
+          get reloadFlows() { return reloadFlows },
+          get probeHttpPoll() { return probeHttpPoll },
+          get probeFsWatch() { return probeFsWatch },
+        }),
+      ),
+    'flowboard: config tool',
+  )
+
+  // ⑪c The skill provider. `skills` is an optional host service, so the
+  //     dependency is declared with a runtime ctx.inject rather than in the
+  //     top-level `inject` list: a build without the service still activates.
+  //     A missing SKILL.md only omits the catalog entry, never the plugin.
+  registerSkillProvider(ctx, { logger })
 
   // ⑫ The session binding. Two facts bind a run token to its session:
   //

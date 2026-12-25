@@ -174,10 +174,14 @@ export const SOURCE_ENDPOINTS = Object.freeze([
 /**
  * Whether a value is a plain object (not null, not an array).
  *
+ * Exported because the conversational configuration tool reuses the very
+ * same view and validation helpers: the tool must never grow a second
+ * definition of what a response looks like.
+ *
  * @param {unknown} value - candidate value
  * @returns {boolean} true for plain objects
  */
-function isPlainObject(value) {
+export function isPlainObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
@@ -187,7 +191,7 @@ function isPlainObject(value) {
  * @param {unknown} value - candidate value
  * @returns {string | undefined} the trimmed string, or undefined when unusable
  */
-function readString(value) {
+export function readString(value) {
   if (typeof value !== 'string') return undefined
   const trimmed = value.trim()
   return trimmed === '' ? undefined : trimmed
@@ -356,6 +360,27 @@ function isOwnerPeer(peer) {
 }
 
 /**
+ * Refuse a write to the sources configuration from anybody but the owner.
+ *
+ * The panel reads through an admitted Peer; writing what the scheduler runs
+ * is the owner's call, exactly like saving a workflow override or retrying a
+ * flow. A share viewer, a remote caller, or an admitted request that carries
+ * no Peer at all is refused with **403** before its body is read.
+ *
+ * @param {object} response - the outbound response
+ * @param {object} request - the inbound request
+ * @param {object | undefined} peer - the Peer of the admitted request
+ * @param {string} what - the action named in the refusal message
+ * @returns {boolean} true when the request was refused
+ */
+function refuseSourceWriteForNonOwner(response, request, peer, what) {
+  if (isOwnerPeer(peer)) return false
+  drainRequest(request)
+  respondError(response, 403, 'forbidden', `only the owner of this host may ${what}`)
+  return true
+}
+
+/**
  * Ask the connection service whether one request may proceed.
  *
  * Both spellings of the host API are accepted: the current `admit()` and the
@@ -511,7 +536,7 @@ async function readJsonBody(request) {
  * @param {string | undefined} error - the load error of this flow, when it failed
  * @returns {object} the workflow view
  */
-function toWorkflowView(spec, error) {
+export function toWorkflowView(spec, error) {
   const steps = []
   for (const [name, step] of Object.entries(isPlainObject(spec?.steps) ? spec.steps : {})) {
     const definition = isPlainObject(step) ? step : {}
@@ -552,7 +577,7 @@ function toWorkflowView(spec, error) {
  * @param {unknown} [pendingRuns] - the ledger's pending runs, keyed by run token
  * @returns {object} the flow view
  */
-function toFlowView(record, pendingRuns) {
+export function toFlowView(record, pendingRuns) {
   const subject = isPlainObject(record?.subject)
     ? { kind: readString(record.subject.kind) ?? null, id: readString(record.subject.id) ?? null }
     : null
@@ -609,7 +634,7 @@ function currentRoundSessionId(record, pendingRuns) {
  * @param {unknown} line - the raw line
  * @returns {object | null} the record, or null when the line is not a record
  */
-function parseAuditLine(line) {
+export function parseAuditLine(line) {
   if (typeof line !== 'string') return null
   const text = line.trim()
   if (text === '') return null
@@ -627,11 +652,372 @@ function parseAuditLine(line) {
  * @param {string | null} raw - the raw parameter
  * @returns {number} the accepted limit
  */
-function parseLimit(raw) {
+export function parseLimit(raw) {
   if (raw === null || raw === undefined || raw === '') return DEFAULT_EVENT_LIMIT
   const value = Number(raw)
   if (!Number.isInteger(value) || value <= 0) return DEFAULT_EVENT_LIMIT
   return Math.min(value, MAX_EVENT_LIMIT)
+}
+
+/* -------------------------------------------------------------------------- *
+ * Shared source helpers
+ *
+ * The tool and the panel API both go through this layer. Keeping the
+ * helpers here (rather than inside `createRoutes`) means a conversationally
+ * created source is validated, stored, redacted and probed by exactly the
+ * same code as a source created by clicking the panel.
+ * -------------------------------------------------------------------------- */
+
+/**
+ * Find one source in the loaded configuration.
+ *
+ * @param {object} config - the loaded configuration
+ * @param {string} id - the source id
+ * @returns {object | undefined} the source
+ */
+export function findSource(config, id) {
+  const list = Array.isArray(config?.sources) ? config.sources : []
+  return list.find((entry) => readString(entry?.id) === id)
+}
+
+/**
+ * The message of a failed configuration write.
+ *
+ * The message never carries a value: the definition that failed may hold
+ * the very literal the validator refused.
+ *
+ * @param {unknown} error - the failure
+ * @returns {string} the message
+ */
+export function configErrorMessage(error) {
+  if (error instanceof SourcesConfigError) return error.message
+  if (error instanceof Error) return error.message
+  return 'the sources configuration could not be written'
+}
+
+/**
+ * The values of the environment variables one source references.
+ *
+ * A definition only ever names a credential; it never holds one. But a
+ * probe that echoes a response body could put the credential back into the
+ * answer under a key that does not look like a secret, so the values the
+ * source points at are collected here and scrubbed out of the answer.
+ *
+ * @param {object} source - the source definition
+ * @returns {string[]} the referenced values
+ */
+export function referencedSecretValues(source) {
+  const names = []
+  const tokenEnv = readString(source?.tokenEnv)
+  if (tokenEnv !== undefined) names.push(tokenEnv)
+  const headerEnv = readString(source?.tokenHeader?.env)
+  if (headerEnv !== undefined) names.push(headerEnv)
+
+  const values = []
+  for (const name of names) {
+    let value
+    try {
+      value = process.env?.[name]
+    } catch {
+      value = undefined
+    }
+    // A short value would scrub ordinary text, so it is left alone.
+    if (typeof value === 'string' && value.length >= 8) values.push(value)
+  }
+  return values
+}
+
+/**
+ * Remove the given secrets from a payload.
+ *
+ * @param {unknown} payload - the payload
+ * @param {string[]} values - the secrets to remove
+ * @returns {unknown} the payload, without the secrets
+ */
+export function scrubSecretValues(payload, values) {
+  if (values.length === 0) return payload
+  let text
+  try {
+    text = JSON.stringify(payload)
+  } catch {
+    return payload
+  }
+  let scrubbed = text
+  for (const value of values) {
+    if (value === '') continue
+    scrubbed = scrubbed.split(value).join('[redacted]')
+  }
+  try {
+    return JSON.parse(scrubbed)
+  } catch {
+    // The scrubbed text is not JSON any more: the payload is dropped
+    // rather than answered with something half-scrubbed.
+    return { ok: false, error: 'the probe answer could not be scrubbed' }
+  }
+}
+
+/**
+ * The definition of one source, redacted for a caller.
+ *
+ * The panel pre-fills its edit form with this definition, so the caller
+ * sees what is configured — but never a credential and never the secret
+ * part of a URL.
+ *
+ * @param {object} source - the source of the configuration
+ * @returns {object} the redacted definition
+ */
+export function toRedactedDefinition(source) {
+  const definition = {}
+  for (const [key, value] of Object.entries(isPlainObject(source) ? source : {})) {
+    if (key === 'error') continue
+    if (key === 'tokenEnv' || key === 'tokenHeader') {
+      definition[key] = value
+      continue
+    }
+    definition[key] = redactSecretKeys(value)
+  }
+
+  const url = readString(definition.url)
+  if (url !== undefined) definition.url = stripUrlCredentials(url)
+
+  const header = definition.tokenHeader
+  if (isPlainObject(header)) {
+    const safe = {}
+    if (readString(header.name) !== undefined) safe.name = readString(header.name)
+    if (readString(header.env) !== undefined) safe.env = readString(header.env)
+    definition.tokenHeader = safe
+  }
+
+  const watch = readString(definition.watch)
+  if (watch !== undefined) definition.watchRelative = watchRelativeOf(watch, readString(definition.workspacePath))
+
+  return definition
+}
+
+/**
+ * The relative form of a watched directory.
+ *
+ * @param {string} watch - the absolute watched directory
+ * @param {string | undefined} workspacePath - the workspace directory
+ * @returns {string} the relative path
+ */
+export function watchRelativeOf(watch, workspacePath) {
+  const bases = []
+  if (workspacePath !== undefined) bases.push(workspacePath)
+  bases.push(os.homedir())
+  for (const base of bases) {
+    const relative = pathModule.relative(pathModule.resolve(base), pathModule.resolve(watch))
+    if (relative === '') continue
+    if (relative.startsWith('..') || pathModule.isAbsolute(relative)) continue
+    return relative.split(pathModule.sep).join('/')
+  }
+  return pathModule.basename(pathModule.resolve(watch))
+}
+
+/**
+ * Remove the credentials from a URL.
+ *
+ * @param {string} value - the URL
+ * @returns {string} the URL without its credentials
+ */
+export function stripUrlCredentials(value) {
+  try {
+    const url = new URL(value)
+    url.username = ''
+    url.password = ''
+    return url.toString()
+  } catch {
+    return value
+  }
+}
+
+/**
+ * Render one source of the configuration as a caller-safe view.
+ *
+ * The view never carries a credential: the definitions only ever hold the
+ * *name* of an environment variable, and anything else that looks like a
+ * secret is redacted on the way out.
+ *
+ * @param {object} source - the source of the configuration
+ * @param {object} [stats] - the registry bookkeeping of that source
+ * @returns {object} the view
+ */
+export function toSourceView(source, stats) {
+  const view = {
+    id: readString(source?.id) ?? '',
+    kind: readString(source?.kind) ?? '',
+    label: readString(source?.label) ?? readString(source?.id) ?? '',
+    enabled: source?.enabled !== false,
+    lastEventAt: typeof stats?.lastEventAt === 'number' ? stats.lastEventAt : null,
+    lastError: readString(stats?.lastError) ?? null,
+    eventCount: typeof stats?.eventCount === 'number' ? stats.eventCount : 0,
+  }
+  if (readString(source?.error) !== undefined) view.error = readString(source.error)
+
+  const tokenEnvName = readString(source?.tokenHeader?.env) ?? readString(source?.tokenEnv)
+  if (tokenEnvName !== undefined) view.tokenEnvName = tokenEnvName
+  view.tokenEnvConfigured = tokenEnvName !== undefined
+
+  // The built-in sources carry only their label and their flag; there is
+  // nothing else for the caller to pre-fill.
+  if (isBuiltinSourceId(view.id)) {
+    view.definition = { label: view.label, enabled: view.enabled }
+  } else {
+    view.definition = toRedactedDefinition(source)
+  }
+
+  return view
+}
+
+/**
+ * Build the answer of the source test.
+ *
+ * The envelope is **closed and shared** by both kinds of source. Every key
+ * except `id`, `ok` and `latencyMs` is optional and is dropped when the
+ * probe did not report it — or reported it in the wrong shape.
+ *
+ * @param {string} id - the source id
+ * @param {object} outcome - what the probe returned
+ * @param {boolean} ok - whether the probe worked
+ * @param {number} latencyMs - how long the probe took
+ * @returns {object} the answer
+ */
+export function toProbeView(id, outcome, ok, latencyMs) {
+  const view = { id, ok, latencyMs }
+  const source = isPlainObject(outcome) ? outcome : {}
+
+  if (typeof source.status === 'number') view.status = source.status
+  if (typeof source.bytes === 'number') view.bytes = source.bytes
+  if (typeof source.matched === 'number') view.matched = source.matched
+  if (typeof source.total === 'number') view.total = source.total
+  if (typeof source.alive === 'boolean') view.alive = source.alive
+
+  const watch = readString(source.watch)
+  if (watch !== undefined) view.watch = watch
+  const watchRelative = readString(source.watchRelative)
+  if (watchRelative !== undefined) view.watchRelative = watchRelative
+
+  if (Array.isArray(source.recentChanges)) {
+    view.recentChanges = source.recentChanges
+      .filter((item) => typeof item === 'string')
+      .slice(0, 10)
+  }
+
+  // The preview is a glimpse, not a copy: at most two entries, each cut
+  // short.
+  if (Array.isArray(source.preview)) {
+    view.preview = source.preview.slice(0, 2).map((item) => previewTextOf(item))
+  } else if (typeof source.preview === 'string') {
+    view.preview = [source.preview.slice(0, 500)]
+  }
+
+  const error = probeErrorOf(source.error)
+  if (error !== undefined) {
+    view.error = error
+    // The panel reads the error as a plain string, so the reason is also
+    // answered as text. The object stays the contract; the string is the
+    // mirror that keeps the reason visible.
+    view.errorMessage = error.message
+  }
+
+  return view
+}
+
+/**
+ * Turn one preview entry into text.
+ *
+ * @param {unknown} item - the entry
+ * @returns {string} the text, cut short
+ */
+function previewTextOf(item) {
+  if (typeof item === 'string') return item.slice(0, 500)
+  try {
+    return JSON.stringify(redactSecretKeys(item), null, 2).slice(0, 500)
+  } catch {
+    return String(item).slice(0, 500)
+  }
+}
+
+/**
+ * Read the error of a probe answer.
+ *
+ * @param {unknown} value - the error the probe reported
+ * @returns {{ code: string, message: string } | undefined} the error
+ */
+function probeErrorOf(value) {
+  if (isPlainObject(value)) {
+    const message = readString(value.message)
+    if (message === undefined) return undefined
+    return { code: readString(value.code) ?? 'probe_failed', message }
+  }
+  if (typeof value === 'string') {
+    const message = value.trim()
+    if (message === '') return undefined
+    return { code: 'probe_failed', message }
+  }
+  return undefined
+}
+
+/**
+ * Find the system definition behind one workflow name.
+ *
+ * `flows` may hold the *effective* specs (system + override merged), so the
+ * baseline for a write is reconstructed from the system file whenever it is
+ * available: an override must be checked against the un-overridden
+ * definition. A spec without a usable system file falls back to the
+ * injected spec itself.
+ *
+ * @param {string} name - the workflow name
+ * @param {object} spec - the injected effective spec
+ * @returns {{ ok: true, spec: object } | { ok: false, message: string }} the baseline
+ */
+export function systemSpecOf(name, spec) {
+  const file = readString(spec?.file)
+  if (file !== undefined) {
+    let text
+    try {
+      text = fs.readFileSync(file, 'utf8')
+    } catch (error) {
+      return { ok: false, message: `system workflow file could not be read: ${error instanceof Error ? error.message : String(error)}` }
+    }
+    let raw
+    try {
+      raw = JSON.parse(text)
+    } catch (error) {
+      return { ok: false, message: `system workflow file is not valid JSON: ${error instanceof Error ? error.message : String(error)}` }
+    }
+    const validated = validateFlowSpec(raw, { source: 'system', file })
+    if (!validated.ok || validated.spec === null) {
+      return { ok: false, message: `system workflow "${name}" is not usable: ${validated.errors.map((entry) => entry.message).join('; ')}` }
+    }
+    return { ok: true, spec: validated.spec }
+  }
+  return { ok: true, spec }
+}
+
+/**
+ * Resolve the loaded flow specs and their errors from the route deps.
+ *
+ * Three sources, in order of authority: the specs handed in directly, the
+ * `{ flows, errors }` shape `loadFlows()` returns, and the executor's own
+ * view of the loaded specs. Shared with the tool so both surfaces answer
+ * exactly the same workflow list.
+ *
+ * @param {object} deps - the route/tool dependencies
+ * @returns {{ specs: Map<string, object>, errors: object[] }} the specs and the errors
+ */
+export function resolveFlowViews(deps) {
+  if (deps.flows instanceof Map) return { specs: deps.flows, errors: [] }
+  if (isPlainObject(deps.flows)) {
+    const specs = deps.flows.flows instanceof Map ? deps.flows.flows : new Map()
+    const errors = Array.isArray(deps.flows.errors) ? deps.flows.errors : []
+    return { specs, errors }
+  }
+  if (typeof deps.executor?.getFlows === 'function') {
+    const specs = deps.executor.getFlows()
+    return { specs: specs instanceof Map ? specs : new Map(), errors: [] }
+  }
+  return { specs: new Map(), errors: [] }
 }
 
 /* -------------------------------------------------------------------------- *
@@ -716,159 +1102,12 @@ export function createRoutes(deps = {}) {
     throw new TypeError('createRoutes requires an executor with a handleEvent() method')
   }
 
-  /**
-   * The loaded flow specs and their load errors.
-   *
-   * Three sources, in order of authority: the specs handed in directly, the
-   * `{ flows, errors }` shape `loadFlows()` returns, and the executor's own
-   * view of the loaded specs.
-   *
-   * @returns {{ specs: Map<string, object>, errors: object[] }} the specs and the errors
-   */
-  function resolveFlows() {
-    if (deps.flows instanceof Map) return { specs: deps.flows, errors: [] }
-    if (isPlainObject(deps.flows)) {
-      const specs = deps.flows.flows instanceof Map ? deps.flows.flows : new Map()
-      const errors = Array.isArray(deps.flows.errors) ? deps.flows.errors : []
-      return { specs, errors }
-    }
-    if (typeof executor.getFlows === 'function') {
-      const specs = executor.getFlows()
-      return { specs: specs instanceof Map ? specs : new Map(), errors: [] }
-    }
-    return { specs: new Map(), errors: [] }
-  }
+  /** The loaded flow specs and their errors, shared with the config tool. */
+  const resolveFlows = () => resolveFlowViews(deps)
 
   /* ---------------------------------------------------------------------- *
    * The panel endpoints
    * ---------------------------------------------------------------------- */
-
-  /**
-   * The definition of one source, redacted for the panel.
-   *
-   * The panel pre-fills its edit form with this definition, so the operator
-   * sees what is configured — but never a credential and never the secret
-   * part of a URL:
-   *
-   * - a `url` loses its `user:password@` part;
-   * - `headers`, `body` and `condition.value` are walked key by key, and a
-   *   key that holds a credential is replaced by a placeholder;
-   * - `tokenEnv` and `tokenHeader.env` keep their **name** — the panel has
-   *   to be able to say which variable to set;
-   * - `workspacePath` and `watch` keep their absolute path, and `watch` also
-   *   gets a relative form, because a relative path is what the panel shows.
-   *
-   * @param {object} source - the source of the configuration
-   * @returns {object} the redacted definition
-   */
-  function toRedactedDefinition(source) {
-    const definition = {}
-    for (const [key, value] of Object.entries(isPlainObject(source) ? source : {})) {
-      if (key === 'error') continue
-      if (key === 'tokenEnv' || key === 'tokenHeader') {
-        definition[key] = value
-        continue
-      }
-      definition[key] = redactSecretKeys(value)
-    }
-
-    const url = readString(definition.url)
-    if (url !== undefined) definition.url = stripUrlCredentials(url)
-
-    const header = definition.tokenHeader
-    if (isPlainObject(header)) {
-      const safe = {}
-      if (readString(header.name) !== undefined) safe.name = readString(header.name)
-      if (readString(header.env) !== undefined) safe.env = readString(header.env)
-      definition.tokenHeader = safe
-    }
-
-    const watch = readString(definition.watch)
-    if (watch !== undefined) definition.watchRelative = watchRelativeOf(watch, readString(definition.workspacePath))
-
-    return definition
-  }
-
-  /**
-   * The relative form of a watched directory.
-   *
-   * The relative form is relative to the workspace when the workspace holds
-   * the directory, and to the home directory otherwise.
-   *
-   * @param {string} watch - the absolute watched directory
-   * @param {string | undefined} workspacePath - the workspace directory
-   * @returns {string} the relative path
-   */
-  function watchRelativeOf(watch, workspacePath) {
-    const bases = []
-    if (workspacePath !== undefined) bases.push(workspacePath)
-    bases.push(os.homedir())
-    for (const base of bases) {
-      const relative = pathModule.relative(pathModule.resolve(base), pathModule.resolve(watch))
-      if (relative === '') continue
-      if (relative.startsWith('..') || pathModule.isAbsolute(relative)) continue
-      return relative.split(pathModule.sep).join('/')
-    }
-    return pathModule.basename(pathModule.resolve(watch))
-  }
-
-  /**
-   * Remove the credentials from a URL.
-   *
-   * The `user:password@` part of a URL is a credential. The rest of the URL
-   * stays: the operator has to see the address they configured.
-   *
-   * @param {string} value - the URL
-   * @returns {string} the URL without its credentials
-   */
-  function stripUrlCredentials(value) {
-    try {
-      const url = new URL(value)
-      url.username = ''
-      url.password = ''
-      return url.toString()
-    } catch {
-      return value
-    }
-  }
-
-  /**
-   * Render one source of the configuration as the panel's view.
-   *
-   * The view never carries a credential: the definitions only ever hold the
-   * *name* of an environment variable, and anything else that looks like a
-   * secret is redacted on the way out.
-   *
-   * @param {object} source - the source of the configuration
-   * @param {object} [stats] - the registry bookkeeping of that source
-   * @returns {object} the view
-   */
-  function toSourceView(source, stats) {
-    const view = {
-      id: readString(source?.id) ?? '',
-      kind: readString(source?.kind) ?? '',
-      label: readString(source?.label) ?? readString(source?.id) ?? '',
-      enabled: source?.enabled !== false,
-      lastEventAt: typeof stats?.lastEventAt === 'number' ? stats.lastEventAt : null,
-      lastError: readString(stats?.lastError) ?? null,
-      eventCount: typeof stats?.eventCount === 'number' ? stats.eventCount : 0,
-    }
-    if (readString(source?.error) !== undefined) view.error = readString(source.error)
-
-    const tokenEnvName = readString(source?.tokenHeader?.env) ?? readString(source?.tokenEnv)
-    if (tokenEnvName !== undefined) view.tokenEnvName = tokenEnvName
-    view.tokenEnvConfigured = tokenEnvName !== undefined
-
-    // The built-in sources carry only their label and their flag; there is
-    // nothing else for the panel to pre-fill.
-    if (isBuiltinSourceId(view.id)) {
-      view.definition = { label: view.label, enabled: view.enabled }
-    } else {
-      view.definition = toRedactedDefinition(source)
-    }
-
-    return view
-  }
 
   /**
    * Read the bookkeeping the registry keeps about one source.
@@ -988,18 +1227,6 @@ export function createRoutes(deps = {}) {
   }
 
   /**
-   * Find one source in the loaded configuration.
-   *
-   * @param {object} config - the loaded configuration
-   * @param {string} id - the source id
-   * @returns {object | undefined} the source
-   */
-  function findSource(config, id) {
-    const list = Array.isArray(config?.sources) ? config.sources : []
-    return list.find((entry) => readString(entry?.id) === id)
-  }
-
-  /**
    * Whether the registry knows a source.
    *
    * @param {string} id - the source id
@@ -1010,82 +1237,6 @@ export function createRoutes(deps = {}) {
     const listed = sources.listSourceInfo()
     if (!Array.isArray(listed)) return false
     return listed.some((entry) => readString(entry?.id) === id)
-  }
-
-  /**
-   * The message of a failed configuration write.
-   *
-   * The message never carries a value: the definition that failed may hold
-   * the very literal the validator refused.
-   *
-   * @param {unknown} error - the failure
-   * @returns {string} the message
-   */
-  function configErrorMessage(error) {
-    if (error instanceof SourcesConfigError) return error.message
-    if (error instanceof Error) return error.message
-    return 'the sources configuration could not be written'
-  }
-
-  /**
-   * The values of the environment variables one source references.
-   *
-   * A definition only ever names a credential; it never holds one. But a
-   * probe that echoes a response body could put the credential back into the
-   * answer under a key that does not look like a secret, so the values the
-   * source points at are collected here and scrubbed out of the answer.
-   *
-   * @param {object} source - the source definition
-   * @returns {string[]} the referenced values
-   */
-  function referencedSecretValues(source) {
-    const names = []
-    const tokenEnv = readString(source?.tokenEnv)
-    if (tokenEnv !== undefined) names.push(tokenEnv)
-    const headerEnv = readString(source?.tokenHeader?.env)
-    if (headerEnv !== undefined) names.push(headerEnv)
-
-    const values = []
-    for (const name of names) {
-      let value
-      try {
-        value = process.env?.[name]
-      } catch {
-        value = undefined
-      }
-      // A short value would scrub ordinary text, so it is left alone.
-      if (typeof value === 'string' && value.length >= 8) values.push(value)
-    }
-    return values
-  }
-
-  /**
-   * Remove the given secrets from a payload.
-   *
-   * @param {unknown} payload - the payload
-   * @param {string[]} values - the secrets to remove
-   * @returns {unknown} the payload, without the secrets
-   */
-  function scrubSecretValues(payload, values) {
-    if (values.length === 0) return payload
-    let text
-    try {
-      text = JSON.stringify(payload)
-    } catch {
-      return payload
-    }
-    let scrubbed = text
-    for (const value of values) {
-      if (value === '') continue
-      scrubbed = scrubbed.split(value).join('[redacted]')
-    }
-    try {
-      return JSON.parse(scrubbed)
-    } catch {
-      // The scrubbed text is not JSON any more: the payload is dropped
-      // rather than answered with something half-scrubbed.
-      return { ok: false, error: 'the probe answer could not be scrubbed' }
-    }
   }
 
   /**
@@ -1260,127 +1411,6 @@ export function createRoutes(deps = {}) {
   }
 
   /**
-   * Build the answer of the source test.
-   *
-   * The envelope is **closed and shared** by both kinds of source:
-   *
-   * ```json
-   * {
-   *   "id": "src-1",
-   *   "ok": true,
-   *   "latencyMs": 12,
-   *   "status": 200,
-   *   "bytes": 42,
-   *   "matched": 3,
-   *   "total": 5,
-   *   "preview": [ … ],
-   *   "alive": true,
-   *   "watch": "/abs/path",
-   *   "watchRelative": "rel/path",
-   *   "recentChanges": [ … ],
-   *   "error": { "code": "timeout", "message": "…" }
-   * }
-   * ```
-   *
-   * Every key except `id`, `ok` and `latencyMs` is optional and is dropped
-   * when the probe did not report it — or reported it in the wrong shape. A
-   * key of the wrong type is **dropped**, never coerced: a probe that
-   * answers `status: "200"` does not get a fake status.
-   *
-   * The old shapes are still understood: a probe that answers a `preview` as
-   * a string or an `error` as a string is adapted to the envelope.
-   *
-   * @param {string} id - the source id
-   * @param {object} outcome - what the probe returned
-   * @param {boolean} ok - whether the probe worked
-   * @param {number} latencyMs - how long the probe took, measured by the route layer
-   * @returns {object} the answer
-   */
-  function toProbeView(id, outcome, ok, latencyMs) {
-    const view = { id, ok, latencyMs }
-    const source = isPlainObject(outcome) ? outcome : {}
-
-    if (typeof source.status === 'number') view.status = source.status
-    if (typeof source.bytes === 'number') view.bytes = source.bytes
-    if (typeof source.matched === 'number') view.matched = source.matched
-    if (typeof source.total === 'number') view.total = source.total
-    if (typeof source.alive === 'boolean') view.alive = source.alive
-
-    const watch = readString(source.watch)
-    if (watch !== undefined) view.watch = watch
-    const watchRelative = readString(source.watchRelative)
-    if (watchRelative !== undefined) view.watchRelative = watchRelative
-
-    if (Array.isArray(source.recentChanges)) {
-      view.recentChanges = source.recentChanges
-        .filter((item) => typeof item === 'string')
-        .slice(0, 10)
-    }
-
-    // The preview is a glimpse, not a copy: at most two entries, each cut
-    // short.
-    if (Array.isArray(source.preview)) {
-      view.preview = source.preview.slice(0, 2).map((item) => previewTextOf(item))
-    } else if (typeof source.preview === 'string') {
-      view.preview = [source.preview.slice(0, 500)]
-    }
-
-    const error = probeErrorOf(source.error)
-    if (error !== undefined) {
-      view.error = error
-      // The panel reads the error as a plain string (client.js reads
-      // `answer.error` with its string reader), so the reason is also
-      // answered as text. The object stays the contract; the string is the
-      // mirror that keeps the reason visible.
-      view.errorMessage = error.message
-    }
-
-    return view
-  }
-
-  /**
-   * Turn one preview entry into text.
-   *
-   * The entry is redacted before it is shortened: a preview that echoes a
-   * response body may carry a credential under a key that does not look like
-   * one.
-   *
-   * @param {unknown} item - the entry
-   * @returns {string} the text, cut short
-   */
-  function previewTextOf(item) {
-    if (typeof item === 'string') return item.slice(0, 500)
-    try {
-      return JSON.stringify(redactSecretKeys(item), null, 2).slice(0, 500)
-    } catch {
-      return String(item).slice(0, 500)
-    }
-  }
-
-  /**
-   * Read the error of a probe answer.
-   *
-   * The envelope carries an object `{ code, message }`. A probe that answers
-   * a plain string is adapted: the code is `probe_failed`.
-   *
-   * @param {unknown} value - the error the probe reported
-   * @returns {{ code: string, message: string } | undefined} the error
-   */
-  function probeErrorOf(value) {
-    if (isPlainObject(value)) {
-      const message = readString(value.message)
-      if (message === undefined) return undefined
-      return { code: readString(value.code) ?? 'probe_failed', message }
-    }
-    if (typeof value === 'string') {
-      const message = value.trim()
-      if (message === '') return undefined
-      return { code: 'probe_failed', message }
-    }
-    return undefined
-  }
-
-  /**
    * Answer the source test.
    *
    * The probe is **read-only**: it never opens a flow and never creates a
@@ -1492,43 +1522,6 @@ export function createRoutes(deps = {}) {
       })
     }
     respondOk(response, views)
-  }
-
-  /**
-   * Find the system definition behind one workflow name.
-   *
-   * `flows` may hold the *effective* specs (system + override merged), so the
-   * baseline for a PUT is reconstructed from the system file whenever it is
-   * available: an override must be checked against the un-overridden
-   * definition. A spec without a usable system file falls back to the
-   * injected spec itself, which is what the P1 fixtures hand in.
-   *
-   * @param {string} name - the workflow name
-   * @param {object} spec - the injected effective spec
-   * @returns {{ ok: true, spec: object } | { ok: false, message: string }} the baseline
-   */
-  function systemSpecOf(name, spec) {
-    const file = readString(spec?.file)
-    if (file !== undefined) {
-      let text
-      try {
-        text = fs.readFileSync(file, 'utf8')
-      } catch (error) {
-        return { ok: false, message: `system workflow file could not be read: ${error instanceof Error ? error.message : String(error)}` }
-      }
-      let raw
-      try {
-        raw = JSON.parse(text)
-      } catch (error) {
-        return { ok: false, message: `system workflow file is not valid JSON: ${error instanceof Error ? error.message : String(error)}` }
-      }
-      const validated = validateFlowSpec(raw, { source: 'system', file })
-      if (!validated.ok || validated.spec === null) {
-        return { ok: false, message: `system workflow "${name}" is not usable: ${validated.errors.map((entry) => entry.message).join('; ')}` }
-      }
-      return { ok: true, spec: validated.spec }
-    }
-    return { ok: true, spec }
   }
 
   /**
@@ -1949,6 +1942,7 @@ export function createRoutes(deps = {}) {
           methodNotAllowed(response, 'GET')
           return
         }
+        if (refuseSourceWriteForNonOwner(response, request, peer, 'create a detection source')) return
         const body = await readJsonBody(request)
         if (!body.ok) {
           respondError(response, body.status, body.code, body.message)
@@ -1968,6 +1962,7 @@ export function createRoutes(deps = {}) {
         methodNotAllowed(response, 'POST')
         return
       }
+      if (refuseSourceWriteForNonOwner(response, request, peer, 'toggle a detection source')) return
       const body = await readJsonBody(request)
       if (!body.ok) {
         respondError(response, body.status, body.code, body.message)
@@ -1983,6 +1978,7 @@ export function createRoutes(deps = {}) {
         methodNotAllowed(response, 'POST')
         return
       }
+      if (refuseSourceWriteForNonOwner(response, request, peer, 'change a detection source')) return
       const body = await readJsonBody(request)
       if (!body.ok) {
         respondError(response, body.status, body.code, body.message)
@@ -1998,6 +1994,7 @@ export function createRoutes(deps = {}) {
         methodNotAllowed(response, 'POST')
         return
       }
+      if (refuseSourceWriteForNonOwner(response, request, peer, 'remove a detection source')) return
       drainRequest(request)
       await removeSource(response, decodeURIComponent(segments[1]))
       return
@@ -2009,6 +2006,10 @@ export function createRoutes(deps = {}) {
         methodNotAllowed(response, 'POST')
         return
       }
+      // A probe is read-only with respect to the ledger, but it uses the
+      // source's credential to reach the outside world. It is fenced with
+      // the writes for that reason.
+      if (refuseSourceWriteForNonOwner(response, request, peer, 'test a detection source')) return
       drainRequest(request)
       await testSource(response, decodeURIComponent(segments[1]))
       return

@@ -2019,6 +2019,71 @@ test('no source endpoint ever answers with a literal secret', async (t) => {
   }
 })
 
+/* -------------------------------------------------------------------------- *
+ * Source write endpoints: the owner fence (P7 C2)
+ * -------------------------------------------------------------------------- */
+
+test('a non-owner is refused every source write endpoint, while the panel reads still work', async (t) => {
+  const { api, call, dir } = createConfigFixture(t, {
+    connection: fakeConnection({ admit: { peer: { principal: { kind: 'share-viewer' } } } }),
+  })
+  writeConfig(dir, JSON.stringify({ version: 1, sources: [VALID_POLL] }))
+
+  const requests = [
+    fakeRequest('POST', `${API_PREFIX}/sources`, { body: VALID_POLL }),
+    fakeRequest('POST', `${API_PREFIX}/sources/src-1/update`, { body: { label: 'Renamed' } }),
+    fakeRequest('POST', `${API_PREFIX}/sources/src-1/remove`),
+    fakeRequest('POST', `${API_PREFIX}/sources/src-1/toggle`, { body: { enabled: false } }),
+    fakeRequest('POST', `${API_PREFIX}/sources/src-1/test`),
+  ]
+  for (const request of requests) {
+    const response = await call(api, request)
+    assert.equal(response.status, 403, request.url)
+    assert.equal(response.json().error.code, 'forbidden')
+  }
+
+  // The panel is unaffected: reads answer normally for the admitted peer.
+  const listed = await call(api, fakeRequest('GET', `${API_PREFIX}/sources`))
+  assert.equal(listed.status, 200)
+  assert.equal(listed.json().data.length, 3)
+
+  // Nothing was written.
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'sources.json'), 'utf8')).sources, [VALID_POLL])
+})
+
+test('the owner may create, change, toggle, test and remove a source', async (t) => {
+  const { api, call, dir } = createConfigFixture(t, {
+    connection: fakeConnection({ admit: { peer: { principal: { kind: 'owner' } } } }),
+    probeHttpPoll: async () => ({ ok: true, status: 200 }),
+  })
+
+  const created = await call(api, fakeRequest('POST', `${API_PREFIX}/sources`, { body: VALID_POLL }))
+  assert.equal(created.status, 201, created.body)
+
+  const changed = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/update`, { body: { label: 'Renamed' } }))
+  assert.equal(changed.status, 200, changed.body)
+
+  const toggled = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/toggle`, { body: { enabled: false } }))
+  assert.equal(toggled.status, 200, toggled.body)
+
+  const tested = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/test`))
+  assert.equal(tested.status, 200, tested.body)
+
+  const removed = await call(api, fakeRequest('POST', `${API_PREFIX}/sources/src-1/remove`))
+  assert.equal(removed.status, 200, removed.body)
+})
+
+test('an admitted request with no owner Peer is refused a source write', async (t) => {
+  const { api, call, dir } = createConfigFixture(t, {
+    connection: fakeConnection({ admit: undefined }),
+  })
+  writeConfig(dir, JSON.stringify({ version: 1, sources: [VALID_POLL] }))
+
+  const response = await call(api, fakeRequest('POST', `${API_PREFIX}/sources`, { body: VALID_POLL }))
+  assert.equal(response.status, 403)
+  assert.equal(response.json().error.code, 'forbidden')
+})
+
 test('the logger never carries a literal secret', async (t) => {
   const secret = 'super-secret-value'
   const logger = fakeLogger()
