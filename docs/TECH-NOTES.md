@@ -357,3 +357,32 @@ PY
   也不进截图与文档。
 - **⑨ 首次轮询只建基线**：`condition` 用 `changed` 时第一次不产事件，
   「事件数 0 / 最近事件 从未」不是配置失败，别重复建来源。
+
+## E2E 证据与回执附件
+
+这一节是**通用约定**：不绑定任何具体流程、需求系统或端口，只说明一步执行
+把端到端验证结果交回 `flowboard_report` 时该长什么样。完整契约在
+[ADR 0011](adr/0011-receipt-attachments.md)（`attachmentPaths` 字段）和
+第二条讨论证据进回执的 ADR（见 `docs/adr/` 目录）。
+
+**三条口径**：
+
+1. **不碰现有 GUI 服务**：校验脚本只用 `node:` 内置模块读取本地运行输出与
+   stat 截图文件，不启动服务、不连面板、不替换已运行的宿主端口。
+2. **不跳真机断言**：`PASS` / `FAIL` / `SKIP` / `NOT_RUN` 按实际执行结果标注，
+   `SKIP` / `NOT_RUN` 不写成 `PASS`；脚本只数运行文本里的结果 token，
+   不代替执行端跑用例，也不靠改日志级别或绕门禁造证据。
+3. **截图进回执**：`passed` 回执用 `attachmentPaths` 有界携带非空截图路径；
+   路径是元数据，core 不打开、不解析、不上传、不落盘这些文件。
+
+**合法片段**：`verdict` / `summary` 必填，`failed_cases` 是失败用例标识数组，
+`failure_kind` 仅 `failed` 时填（`product` / `test` / `environment` / `unknown`），
+`attachmentPaths` 仅 `passed` 时可带。回执由 run token 绑定到当前步，不传
+flow id 或 step id。`validateReceipt` 是唯一真源；`validateAttachmentPaths`
+的口径是最多 16 项、单项 1..512 字符、禁 `..` 段与空段、禁控制字符、
+禁 URL / 查询串、禁凭据形状。
+
+**失败处置**：`PASS=0`、存在 `FAIL`、无截图、截图为空文件、路径含 `..`
+或凭据形状，都不得产出 `passed` 回执；交回 `failed` 并归因，由人工门
+接手（`report_invalid` / `waiting_human`），不猜、不补写、不派发半成品。
+证据路径与结论都不得携带凭据值。
