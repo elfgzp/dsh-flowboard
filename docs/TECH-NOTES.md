@@ -386,3 +386,113 @@ flow id 或 step id。`validateReceipt` 是唯一真源；`validateAttachmentPat
 或凭据形状，都不得产出 `passed` 回执；交回 `failed` 并归因，由人工门
 接手（`report_invalid` / `waiting_human`），不猜、不补写、不派发半成品。
 证据路径与结论都不得携带凭据值。
+
+## P9 隔离实例端到端演练命令（devcloud，2026-12-26）
+
+这一节补 [使用说明 · P9 演练记录](USER-GUIDE.md#11-p9-隔离实例端到端演练记录2026-12-26)
+的**可复制命令**。命令里没有真实凭据值、没有用户实例 token；`$H` / `$PORT`
+按当次环境探测填，凭据只经启动环境文件注入，不打印、不落文档。
+
+### 1. 开工前只读守卫基线
+
+```sh
+ssh -o BatchMode=yes devcloud 'ss -ltnp | grep ":10081\b"; ps -p $(ss -ltnp | grep ":10081\b" | grep -oE "pid=[0-9]+" | cut -d= -f2 | head -1) -o pid=,lstart=,cmd='
+# 本轮基线：PID 4160922 / Sat Dec 26 12:15:42 2026，收工后必须一致
+```
+
+### 2. 装配隔离 profile（a / b / c / d 四步）
+
+```sh
+H=/tmp/dsh-fb-p9; PORT=10094; NB=$HOME/.nvm/versions/node/v24.22.3/bin
+CLI=$HOME/.dsh-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js
+mkdir -p $H/profiles/isolated $H/config/flowboard/flows $H/workspace
+export PATH=$HOME/.local/bin:$PATH     # corepack pnpm shim
+
+cd $H/profiles/isolated
+# package.json 的 dsh.profile.bundles 至少含：
+#   @deepseek-ai/dsh-base（提供 credentials / llm / sessions；缺它会有 40 条 did not activate）
+#   @deepseek-ai/dsh-web-app、dsh-flowboard、@deepseek-ai/dsh-webhook、dsh-flowboard-intranet-source
+# pnpm-workspace.yaml 写 allowBuilds: { node-pty, koffi, protobufjs, "@deepseek-ai/dsh-subprocess-local": true }
+# a) 装三个包
+pnpm add "github:elfgzp/dsh-flowboard" "@deepseek-ai/dsh-webhook@0.3.0-rc.2" \
+  "<内网适配器包的 git+ssh 地址>"
+# b) 把三只包登记进 dsh.profile.bundles（corepack pnpm 的 shim 要能 exec corepack）
+# c) 手写 webhook-runtime insert（dsh-webhook 没有 dsh.bundle 字段）
+cat > cordis.patch.yml <<'YAML'
+- insert:
+    - id: webhook-runtime
+      name: '@deepseek-ai/dsh-webhook'
+YAML
+# d) 用户自建完整流程通道：把内网仓七步 FlowSpec 定义的
+#    prompt_file 展开成内联 prompt 后写到 $H/config/flowboard/flows/
+#    （与 flowboard_config create_workflow 落的是同一个目录）
+```
+
+### 3. 起服务与三段验证
+
+```sh
+# 凭据只经 $H/env.sh（mode 600）source 进启动环境；值不进命令、不进日志
+set -a; . $H/env.sh; set +a
+nohup "$NB/node" "$CLI" --profile isolated --no-open --host 127.0.0.1 --port $PORT \
+  > $H/srv.out 2> $H/srv.err < /dev/null & echo $! > $H/srv.pid
+sleep 30
+grep -c "did not activate" $H/srv.err          # 必须 0
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:$PORT/   # 401 = 活着
+TOK=$(grep -o 'http://127.0.0.1:[0-9]*/?token=[A-Za-z0-9_-]*' $H/srv.out | tail -1 | sed 's/.*token=//')
+curl -s -c $H/c.txt -o /dev/null "http://127.0.0.1:$PORT/?token=$TOK"
+curl -s -b $H/c.txt -o /dev/null -w "%{http_code}\n" http://127.0.0.1:$PORT/   # 200
+curl -s -b $H/c.txt http://127.0.0.1:$PORT/flowboard/api/source-kinds | node -e '…'  # count=6
+curl -s -b $H/c.txt http://127.0.0.1:$PORT/flowboard/api/workflows | node -e '…'     # 含七步流程 [user] 7 steps
+```
+
+模型路由（本地 fixture，不联网）：`cordis.patch.yml` 用 `- id: llm-pi-ai` + `config.providers`
+挂一个 `api: openai-completions` 的 `p9-fixture` 路由，`apiKeyEnv` 只写环境变量**名字**，
+值从启动环境来。fixture 在识别到步骤提示词尾部的 `flowboard-run: <token>` 时发起一次
+`flowboard_report`，于是每一步都是宿主原生会话 + 真实结构化回执。
+
+### 4. 造测试单与读账本
+
+```sh
+P=$PORT
+curl -s -b $H/c.txt -X POST http://127.0.0.1:$P/flowboard/api/trigger \
+  -H 'content-type: application/json' \
+  -d '{"subjectKind":"story","subjectId":"P9-TEST-002","title":"P9 演练测试单 P9-TEST-002",
+       "prompt":"检查这条 fixture 测试单，调用 flowboard_report 提交结论",
+       "workspacePath":"/tmp/dsh-fb-p9/workspace","workflow":"<七步流程名>",
+       "model":{"provider":"p9-fixture","model":"p9-fixture"}}'
+# audit.jsonl 事件序列（step-session 与 flowboard_report 回执链）
+node -e 'const fs=require("fs");const L=fs.readFileSync(process.argv[1],"utf8").trim().split("\n").map(JSON.parse);
+ for(const x of L.filter(x=>x.flowId==="fb-2cb67291d77da8a4"))console.log(x.event,x.step??"",x.verdict??"")' \
+  $H/state/flowboard/audit.jsonl
+cat $H/data/flowboard/state.json
+curl -s -b $H/c.txt http://127.0.0.1:$P/flowboard/api/deliveries
+```
+
+### 5. 反例与凭据零痕迹
+
+```sh
+# A/B：缺模型凭据或让 fixture 提交含 flow_id 的非法回执 → report_missing → waiting_human
+# C：新建第三方需求适配器来源，tokenEnv 指向未设置的变量名，再点只读「测试」
+curl -s -b $H/c.txt -X POST http://127.0.0.1:$P/flowboard/api/sources/<source-id>/test
+# 期望 ok:false / error.code: no-token / message 不回显凭据值
+
+# 凭据值逐个做字面量比对，结果应为 0
+for V in <逐个取启动环境的值，不打印>; do
+  grep -rIl --binary-files=text "$V" $H/config $H/data $H/state | wc -l
+  grep -rIl --binary-files=text "$V" <repo>/docs/ | wc -l   # 文档与 PNG
+done
+```
+
+### 6. 收工清理与守卫
+
+```sh
+kill $(cat $H/srv.pid) $(cat $H/mock-llm.pid) 2>/dev/null
+ssh -o BatchMode=yes devcloud 'rm -rf /tmp/dsh-fb-p9 /tmp/p9-setup.sh /tmp/p9-start.sh /tmp/p9-intranet-inspect'
+# 本机：关掉 -L 10094:127.0.0.1:10094 的 SSH 隧道与 chrome-devtools 标签
+ps -p 4160922 -o pid=,lstart=     # 必须仍是 Sat Dec 26 12:15:42 2026
+```
+
+**坑**：`--dump-config` 必须带 `DSH_HOME=$H`，否则 CLI 去 `~/.dsh/profiles/isolated`
+找 profile 并报 `profile "isolated" does not exist`；`--profile` 之后不要再写 `web`。
+`cordis.patch.yml` 的 id-targeted 覆盖写法是顶层 `- id: <entry-id>` + `config:`，
+不是 `- patch:` 包一层（后者会报 `patch: id is required for non-insert patches`）。

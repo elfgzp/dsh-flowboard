@@ -647,3 +647,173 @@ $ curl -s -o /dev/null -w "%{http_code}\n" http://<用户实例地址>:<用户�
 - 第 9 节：O1..O8 逐条标注「已修 / 延后+理由 / 未验证项」。
 - [README 故障对照](../README.md#故障对照) 与
   [技术札记](TECH-NOTES.md#错误码映射对话侧与面板侧)：同步补映射与前置契约说明。
+
+---
+
+## 11. P9 隔离实例端到端演练记录（2026-12-26）
+
+> 本章是 P9-K5 卡在**隔离实例**上跑出来的实机记录，只追加证据与结论，不改代码。
+> 实例：`devcloud`、`DSH_HOME=/tmp/dsh-fb-p9`、端口 `10094`、只绑 `127.0.0.1`；
+> core 为 `@deepseek-ai/dsh@0.3.0-rc.2` 的 CLI，插件为
+> `github:elfgzp/dsh-flowboard(main@30e41d6)`（锁文件完整 commit
+> `30e41d6f5df20d304df076d0fea69eace7a2e812`）、
+> `@deepseek-ai/dsh-webhook@0.3.0-rc.2`、
+> `dsh-flowboard-intranet-source(master@08c5049)`；
+> profile 挂 `@deepseek-ai/dsh-base` + `@deepseek-ai/dsh-web-app`，
+> 手写 `webhook-runtime` insert、corepack pnpm shim、`allowBuilds`。
+> 凭据只经隔离实例启动环境注入，值不进文档、不进截图、不打印。
+> **说明**：`0c52a0e`（K4 技术札记）与远端 `main` 的 `30e41d6` 之间的差异
+> 只有 `docs/TECH-NOTES.md` 一份文档，无代码差异；`0c52a0e` 未推送到远端
+> `main`，因此隔离实例按 README 装到的是远端 `main@30e41d6`。
+
+### 11.1 启动与注册
+
+```
+$ wc -c /tmp/dsh-fb-p9/srv.err ; grep -c "did not activate" /tmp/dsh-fb-p9/srv.err
+154
+0                        # did_not_activate=0
+$ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:10094/
+401                      # 未换 cookie
+$ curl -s -b c.txt -o /dev/null -w "%{http_code}\n" http://127.0.0.1:10094/
+200                      # 用隔离实例自己的 boot token 换 cookie 之后
+$ /flowboard/api/source-kinds
+count=6  manual(builtin), loopback-webhook(builtin), http-poll(poll), fs-watch(watch), 两个第三方适配器来源(poll)
+$ /flowboard/api/workflows
+delivery-pipeline [system] 3 steps | review-loop [system] 2 steps | verify-loop [system] 2 steps | 七步流程 [user] 7 steps
+```
+
+七步流程的注册选用**用户自建完整流程通道**：把内网仓
+内网仓的七步 FlowSpec 定义 的 `prompt_file` 就地展开成内联 `prompt`，
+写到隔离实例的 `$DSH_HOME/config/flowboard/flows/`；
+core 的 `loadFlows({ customDir })` 与系统流程走同一套十条规则校验，
+`/workflows` 里显示 `origin: user`、`7 个步骤`、入口 `s0-intake`。
+选用这条路径而不是 `flowboard_config create_workflow`，原因见
+「做不到」第 2 条：该动作是会话内工具，隔离实例的 HTTP 面没有对应端点；
+两条路径落的是**同一个** `$DSH_HOME/config/flowboard/flows/` 目录。
+
+模型路由用同一台机器上的本地 fixture OpenAI-compatible SSE 端点
+（`127.0.0.1:10095`，不联网、不带真实凭据），经 `llm-pi-ai` 的
+`providers` 配置挂进隔离 profile；fixture 在识别到步骤提示词尾部的
+`flowboard-run: <token>` 时发起一次 `flowboard_report` 工具调用。
+这样每一步都是**宿主自己的原生会话 + 真实结构化回执**，不是单测构造的文本。
+
+### 11.2 造一条「测试单」跑通 S0→S6
+
+用面板 API `POST /flowboard/api/trigger` 造一条 fixture 测试单
+（`subjectId: P9-TEST-002`、`workflow` 指向七步流程），不写任何真实需求系统的单：
+
+```
+{"ok":true,"data":{"event":{"kind":"manual","source":"manual","deliveryId":"manual-…-1",
+  "subject":{"kind":"story","id":"P9-TEST-002"},"title":"P9 演练测试单 P9-TEST-002",
+  "workflow":"<七步流程名>",…},
+  "outcome":{"status":"started","flowId":"fb-2cb67291d77da8a4","step":"s0-intake"}}}
+```
+
+`audit.jsonl` 中该 flow 的事件序列（逐条，共 24 条，step-session 与
+`flowboard_report` 回执链交替出现）：
+
+```
+event.received → flow.started(s0-intake) → flow.step_started(s0-intake)
+→ flow.step_reported(s0-intake, passed) → flow.advanced(s1-branch)
+→ flow.step_started(s1-branch) → flow.step_reported(s1-branch, passed)
+→ flow.advanced(s2-implement) → flow.step_started(s2-implement)
+→ flow.step_reported(s2-implement, passed) → flow.advanced(s3-unit)
+→ flow.step_started(s3-unit) → flow.step_reported(s3-unit, passed)
+→ flow.advanced(s4-cr) → flow.step_started(s4-cr) → flow.step_reported(s4-cr, passed)
+→ flow.advanced(s5-e2e) → flow.step_started(s5-e2e) → flow.step_reported(s5-e2e, passed)
+→ flow.advanced(s6-delivery) → flow.step_started(s6-delivery)
+→ flow.step_reported(s6-delivery, passed) → flow.done(s6-delivery, passed)
+```
+
+`state.json` 里该 flow 的记录：
+
+```
+id: fb-2cb67291d77da8a4
+subject: { kind: story, id: P9-TEST-002 }
+workflow: <七步流程名>
+status: done
+currentStep: s6-delivery
+steps: s0-intake/s1-branch/s2-implement/s3-unit/s4-cr/s5-e2e/s6-delivery 各 runs:1、lastVerdict: passed
+receipts: 7 条（每步一条，run token 绑定）
+```
+
+侧栏「会话」里出现 7 个 `[flow] P9-TEST-002 · <step> · <runToken>` 原生会话；
+`/flowboard/api/deliveries` 只剩反例的 1 条人工待办（见 11.4）。
+
+### 11.3 DOM 级截图（chrome-devtools，2400x1794 PNG）
+
+全部由 `chrome-devtools` 的 `navigate_page` / `take_snapshot` /
+`take_screenshot` 在隔离实例的裸 URL `http://127.0.0.1:10094/` 上做 DOM 级截图；
+先用隔离实例自己的 boot token 换 cookie，之后 URL 不含 `token=`
+（已核对 `location.href` 与 DOM 文本均无 `token=`）。
+**均为实机渲染，非离线渲染快照**。每张图注统一为：实例端口 `10094`、
+core `0.3.0-rc.2`、core 插件 commit `30e41d6`（内网插件 `08c5049`）、
+是否离线渲染＝**否（实机）**。
+
+| 截图 | 图注与断言 |
+| --- | --- |
+| [19-p9-k5-workflow-7step.png](images/19-p9-k5-workflow-7step.png) | 端口 10094 / `30e41d6` / `08c5049` / 非离线渲染。工作流 Tab 展开 七步流程，显示「来源: 用户」「7 个步骤」「入口 s0-intake」及七步摘要（通过后 / 失败后四归因 / 最大轮次 / 超时 / 预设）；左侧栏同时可见 7 个 step-session。 |
+| [20-p9-k5-running-flow-and-delivery.png](images/20-p9-k5-running-flow-and-delivery.png) | 端口 10094 / `30e41d6` / `08c5049` / 非离线渲染。「运行中」Tab：`fb-2cb67291d77da8a4` 标「已完成」，逐步列出 `s0-intake × 1 · passed` … `s6-delivery × 1 · passed`；「待处理通知」有反例的 `report_missing` 人工待办。 |
+| [21-p9-k5-event-chain-s0-s6.png](images/21-p9-k5-event-chain-s0-s6.png) | 端口 10094 / `30e41d6` / `08c5049` / 非离线渲染。「事件」Tab 按 flow id 过滤，完整显示「已启动 → 步骤开始 → 步骤回执 → 已推进」×7 → 「已完成」事件链。 |
+| [22-p9-k5-fail-closed-waiting-human.png](images/22-p9-k5-fail-closed-waiting-human.png) | 端口 10094 / `30e41d6` / `08c5049` / 非离线渲染。「运行中」Tab 两条「等待人工」卡片（P9-TEST-001 与 P9-TEST-003），均标「失败归因：report_missing」「已问过一次」，与中间「已完成」的 P9-TEST-002 形成对照。 |
+
+### 11.4 反例：fail-closed 转 waiting_human
+
+| 反例 | 触发 | 证据 | 结果 |
+| --- | --- | --- | --- |
+| A. 无可读凭据 / 模型路由 | P9-TEST-001 在补上 fixture 模型凭据之前触发 | 会话日志 `turn/end` 为 `MISSING_CREDENTIAL`；`audit.jsonl` 为 `flow.waiting_human [report_missing] the step ended without a receipt` | `state.json` 里 `status: waiting_human`、`currentStep: s0-intake`、`steps: {}`；`/deliveries` 出现 1 条人工待办 |
+| B. 非法回执 | 让 fixture 对 `flowboard_report` 发 `{verdict:"maybe", summary:…, flow_id:"fb-bogus"}`（含非法字段与非法 verdict），触发 P9-TEST-003 | 会话日志 `tool/result` 逐字：`Receipt rejected (flowboard/invalid-receipt). "flow_id" is not a receipt field; a receipt is bound to the step it runs under.`；`audit.jsonl` 为 `flow.waiting_human [report_missing]` | 未推进到 S1；`state.json` 里 `status: waiting_human`；`/deliveries` 人工待办 `已问过一次` |
+| C. 无上游读权限（来源级） | 新建第三方需求适配器来源，`tokenEnv` 指向一个未设置的环境变量名（只写变量名），点「测试」 | `POST /flowboard/api/sources/<source-id>/test` 返回 `ok:false, error.code: "no-token"`；`/sources` 只回 `tokenEnvName` 与 `tokenEnvConfigured`，不回值 | 该来源不产出事件、不写真实需求系统；凭据形状字段无字面量 |
+
+结论：漏交回执 / 非法回执 / 无读权限都由 `report_missing` 或 `no-token`
+**fail-closed 转人工**，不猜结论、不补写、不派发半成品。
+
+### 11.5 凭据零痕迹与收工守卫
+
+逐个取启动环境里的 6 个 fixture 凭据值做字面量比对：
+
+```
+docs_hits(*)=0                       # 文档与 4 张 PNG（grep -rIl --binary-files=text）
+isolated_sources_state_audit_hits(*)=0   # sources.json / state.json / audit.jsonl
+location.href 与 DOM 文本均无 token=
+```
+
+收工守卫：用户实例 `10081` 的 PID `4160922` 与 `ps -o lstart=`
+`Sat Dec 26 12:15:42 2026` 在开工前、演练中、收工后三次读取一致；
+用户 GUI（本机 `52639` / `55324` 等）与 `devcloud 10081` 全程未触碰/未重启；
+未取用户实例 token（未调用 `dsh_web_url(includeToken=true)`）、
+未在用户桌面 profile 上跑 CLI、未 push、未发版。
+隔离实例进程（srv / mock-llm）、`/tmp/dsh-fb-p9` 测试目录、
+本机到 `10094` 的 SSH 隧道、隔离面板浏览器标签与临时脚本在截图与
+账本证据留档后清理；清理后复查 `10081` 仍在监听、隔离端口已不通。
+
+### 11.6 如实列出的「做不到」项
+
+1. **S6 没有人工点「通过」**：顾问 P9 出口要求「Delivery 人工点通过」，本卡
+   只在面板看到 P9-TEST-002 的「已完成」与反例的「等待人工」人工待办卡，
+   **未做人工点击通过**（不碰真实需求系统的单、不合并 MR、不改代码）。
+   `flow.done` 是 `s6-delivery` 步骤 `passed` 回执后由确定性跳转表 `on_pass: done`
+   自动落的，不是人工门的结果。
+2. **没有走 `flowboard_config create_workflow` 对话动作**：该动作是会话内工具，
+   隔离实例的 HTTP 面没有对应端点；本卡改用 core 的同一条用户自建流程通道
+   （`$DSH_HOME/config/flowboard/flows/` 落一份完整 FlowSpec）完成注册，
+   并在 11.1 说明了等价性。对话工具实机调用不是本卡验收项。
+3. **七步提示词被展开成内联 `prompt`**：内网仓 FlowSpec 原用 `prompt_file`，
+   而 `create_workflow` / 自定义流程通道只落一份 JSON；为了让定义自包含，
+   把 7 个 `prompts/sN-*.md` 的内容就地展开到步骤的 `prompt` 字段。
+   跳转表、`max_runs`、`once`、`timeout`、预设与原文件逐字段一致，
+   但**不是** `prompt_file` 形态的原样部署。
+4. **模型是本地 fixture，不是真实内网模型路由**：为了让宿主真的发起
+   `flowboard_report`，用了 `127.0.0.1:10095` 的 OpenAI-compatible SSE fixture；
+   回执是宿主工具运行时的真实调用，但**步骤内没有真的执行拆 agent /
+   写代码 / 单测 / CR / E2E 的业务内容**。用户要的「完全自动化」链路在
+   流程编排与回执契约层面被验证了，业务执行链没有在真机上跑。
+5. **未验证真实需求系统轮询产事件**：第三方需求适配器来源只做了 `no-token`
+   只读探针（反例 C）；没有用真实需求系统读权限跑 `conditionField: status`
+   的 `changed` 基线→变化→`event.received`。测试单由面板 `manual` 触发，
+   不写真实需求系统。
+6. **core 装的是 `main@30e41d6` 而非 `0c52a0e`**：`0c52a0e` 只在本地、
+   未推送到远端 `main`，`pnpm add github:…#0c52a0e` 无法解析到远端 commit；
+   两者差异只有一份技术札记文档，无代码差异（见本章开头说明）。
+7. **无法在用户 GUI 上验证渲染**：用户 GUI 不可刷新/重启/重装；
+   4 张截图与七步摘要只在隔离 `10094` 上验证，不能据此断言用户桌面端已生效。
