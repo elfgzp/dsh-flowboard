@@ -13,10 +13,13 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  MAX_ATTACHMENT_PATHS,
+  MAX_ATTACHMENT_PATH_LENGTH,
   RECEIPT_CODES,
   REPORT_PARAMETERS,
   REPORT_TOOL_NAME,
   createReportTool,
+  validateAttachmentPaths,
   validateReceipt,
 } from '../src/lib/receipt.js'
 import { bindFromSessionEvent, extractText, parseRunToken } from '../src/lib/bindings.js'
@@ -184,6 +187,143 @@ test('a receipt naming a flow or a step does not claim the token', async () => {
   assert.equal(rejected.ok, false)
   assert.equal(rejected.code, RECEIPT_CODES.INVALID_RECEIPT)
   assert.equal(pendingRuns[TOKEN].sessionId, undefined)
+  assert.equal(pendingRuns[TOKEN].receipt, undefined)
+})
+
+// ─── attachmentPaths ─────────────────────────────────────────────────────────
+
+test('validateAttachmentPaths accepts an absolute path and a repository-relative one', () => {
+  const result = validateAttachmentPaths(['/tmp/evidence/run.png', 'docs/images/result.png'])
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.paths, ['/tmp/evidence/run.png', 'docs/images/result.png'])
+})
+
+test('validateAttachmentPaths accepts an omitted list and an empty list', () => {
+  assert.deepEqual(validateAttachmentPaths(undefined), { ok: true })
+  assert.deepEqual(validateAttachmentPaths([]), { ok: true, paths: [] })
+})
+
+test('validateAttachmentPaths refuses a non-array and a non-string entry', () => {
+  assert.equal(validateAttachmentPaths('docs/images/run.png').ok, false)
+  assert.equal(validateAttachmentPaths([42]).ok, false)
+  assert.equal(validateAttachmentPaths([null]).ok, false)
+})
+
+test('validateAttachmentPaths is bounded in count', () => {
+  const many = Array.from({ length: MAX_ATTACHMENT_PATHS + 1 }, (_, i) => `evidence/${i}.png`)
+  assert.equal(validateAttachmentPaths(many).ok, false)
+  assert.equal(REPORT_PARAMETERS.properties.attachmentPaths.maxItems, MAX_ATTACHMENT_PATHS)
+})
+
+test('validateAttachmentPaths is bounded in per-entry length', () => {
+  const long = `/tmp/${'a'.repeat(MAX_ATTACHMENT_PATH_LENGTH)}.png`
+  assert.equal(validateAttachmentPaths([long]).ok, false)
+})
+
+test('validateAttachmentPaths refuses a blank entry and a control character', () => {
+  assert.equal(validateAttachmentPaths(['   ']).ok, false)
+  assert.equal(validateAttachmentPaths(['/tmp/evidence\u0000run.png']).ok, false)
+})
+
+test('validateAttachmentPaths refuses traversal in either separator spelling', () => {
+  assert.equal(validateAttachmentPaths(['docs/../secrets.png']).ok, false)
+  assert.equal(validateAttachmentPaths(['docs\\..\\secrets.png']).ok, false)
+  assert.equal(validateAttachmentPaths(['/tmp/../evidence/run.png']).ok, false)
+})
+
+test('validateAttachmentPaths refuses an empty segment, a URL and a query', () => {
+  assert.equal(validateAttachmentPaths(['docs//evidence/run.png']).ok, false)
+  assert.equal(validateAttachmentPaths(['https://example.test/run.png']).ok, false)
+  assert.equal(validateAttachmentPaths(['evidence/run.png?token=x']).ok, false)
+})
+
+test('validateAttachmentPaths refuses credential-looking shapes', () => {
+  for (const candidate of [
+    '/home/user/.ssh/id_rsa',
+    'config/credentials.json',
+    'evidence/token.txt',
+    'evidence/access_token.json',
+    '/tmp/secret.key',
+    '/tmp/.env',
+    '/tmp/secrets/result.png',
+  ]) {
+    assert.equal(validateAttachmentPaths([candidate]).ok, false, candidate)
+  }
+})
+
+test('validateAttachmentPaths belongs to a passed receipt only', () => {
+  assert.equal(validateAttachmentPaths(['evidence/run.png'], 'failed').ok, false)
+})
+
+test('validateReceipt carries attachmentPaths on a passed receipt', () => {
+  const result = validateReceipt({
+    verdict: 'passed',
+    summary: 'e2e evidence attached',
+    attachmentPaths: ['/tmp/evidence/run.png', 'docs/images/result.png'],
+  })
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.receipt.attachmentPaths, ['/tmp/evidence/run.png', 'docs/images/result.png'])
+})
+
+test('validateReceipt refuses illegal, bounded and traversing attachmentPaths', () => {
+  const base = { verdict: 'passed', summary: 'ok' }
+  assert.equal(validateReceipt({ ...base, attachmentPaths: 'x' }).ok, false)
+  assert.equal(validateReceipt({ ...base, attachmentPaths: [42] }).ok, false)
+  assert.equal(validateReceipt({ ...base, attachmentPaths: ['docs/../run.png'] }).ok, false)
+  assert.equal(validateReceipt({ ...base, attachmentPaths: ['/tmp/.env'] }).ok, false)
+  assert.equal(
+    validateReceipt({ ...base, attachmentPaths: Array(MAX_ATTACHMENT_PATHS + 1).fill('evidence/run.png') }).ok,
+    false,
+  )
+  assert.equal(validateReceipt({ verdict: 'failed', summary: 'x', attachmentPaths: ['evidence/run.png'] }).ok, false)
+})
+
+test('validateReceipt omits attachmentPaths when none were given', () => {
+  const result = validateReceipt({ verdict: 'passed', summary: 'ok' })
+  assert.equal(result.ok, true)
+  assert.equal(result.receipt.attachmentPaths, undefined)
+})
+
+test('the tool parameters admit attachmentPaths and nothing else new', () => {
+  assert.equal(REPORT_PARAMETERS.additionalProperties, false)
+  assert.deepEqual(Object.keys(REPORT_PARAMETERS.properties).sort(), [
+    'attachmentPaths', 'failed_cases', 'failure_kind', 'ref', 'summary', 'verdict',
+  ])
+  assert.deepEqual(REPORT_PARAMETERS.properties.attachmentPaths.items, { type: 'string' })
+})
+
+test('a passed receipt records attachmentPaths and the tool echoes them', async () => {
+  const pendingRuns = { [TOKEN]: { flowId: 'flow-1', step: 'review', round: 1 } }
+  const receipts = {}
+  /** @type {object[]} */
+  const seen = []
+  const tool = createReportTool({
+    getPendingRuns: () => pendingRuns,
+    getReceipts: () => receipts,
+    onReceipt: (entry) => seen.push(entry),
+  })
+  const paths = ['/tmp/evidence/run.png', 'docs/images/result.png']
+  const result = await tool.execute(
+    { verdict: 'passed', summary: 'ok', attachmentPaths: paths },
+    execution('session-a', [message('user', PROMPT)]),
+  )
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.attachmentPaths, paths)
+  assert.deepEqual(pendingRuns[TOKEN].receipt.attachmentPaths, paths)
+  assert.deepEqual(receipts[TOKEN].attachmentPaths, paths)
+  assert.deepEqual(seen[0].receipt.attachmentPaths, paths)
+  assert.deepEqual(Object.values(result).filter((v) => v === undefined), [])
+})
+
+test('an illegal attachment path does not claim the token', async () => {
+  const pendingRuns = { [TOKEN]: { flowId: 'flow-1', step: 'review', round: 1 } }
+  const tool = createReportTool({ getPendingRuns: () => pendingRuns })
+  const rejected = await tool.execute(
+    { verdict: 'passed', summary: 'ok', attachmentPaths: ['docs/../run.png'] },
+    execution('session-a', [message('user', PROMPT)]),
+  )
+  assert.equal(rejected.ok, false)
+  assert.equal(rejected.code, RECEIPT_CODES.INVALID_RECEIPT)
   assert.equal(pendingRuns[TOKEN].receipt, undefined)
 })
 

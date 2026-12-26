@@ -91,6 +91,7 @@ import {
 } from './sources.js'
 import { redactSecretKeys } from './http-poll.js'
 import { sourceKindRegistry } from './source-kinds.js'
+import { auditSecretValues } from './audit.js'
 import {
   FS_WATCH_KIND,
   HTTP_POLL_KIND,
@@ -548,6 +549,10 @@ export function toWorkflowView(spec, error) {
       max_runs: typeof definition.max_runs === 'number' ? definition.max_runs : null,
       once: typeof definition.once === 'boolean' ? definition.once : null,
       timeout: readString(definition.timeout) ?? null,
+      retryTarget: readString(definition.retryTarget) ?? null,
+      attempts: typeof definition.attempts === 'number' && Number.isInteger(definition.attempts)
+        ? definition.attempts
+        : null,
       agent_preset: readString(definition.agent_preset) ?? null,
       permission_preset: readString(definition.permission_preset) ?? null,
     })
@@ -590,6 +595,11 @@ export function toFlowView(record, pendingRuns) {
     round: typeof record?.round === 'number' ? record.round : null,
     updatedAt: typeof record?.updatedAt === 'number' ? record.updatedAt : null,
     steps: isPlainObject(record?.steps) ? record.steps : {},
+    attachmentPaths: Array.isArray(record?.attachmentPaths) ? record.attachmentPaths : [],
+    retryTarget: readString(record?.retryTarget) ?? null,
+    attempts: typeof record?.attempts === 'number' && Number.isInteger(record.attempts)
+      ? record.attempts
+      : null,
   }
   const sessionId = isPlainObject(pendingRuns)
     ? currentRoundSessionId(record, pendingRuns)
@@ -1780,9 +1790,9 @@ export function createRoutes(deps = {}) {
       const record = parseAuditLine(line)
       if (record === null) continue
       if (flowId !== null && flowId !== '' && readString(record.flowId) !== flowId) continue
-      records.push(record)
+      records.push(scrubSecretValues(record, auditSecretValues()))
     }
-    respondOk(response, records.slice(-limit))
+    respondOk(response, scrubSecretValues(records.slice(-limit), auditSecretValues()))
   }
 
   /**

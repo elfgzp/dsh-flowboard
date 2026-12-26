@@ -19,6 +19,8 @@
  *   receipt's `verdict`, the ledger's `lastVerdict` and the spec's jump
  *   table. `summary` and `lastSummary` are free text and are never read.
  *   A report that says "已完成" is not a conclusion; only a verdict is.
+ *   Evidence paths are prose in this sense too: they are recorded, never
+ *   consulted by {@link decideNext}.
  *
  * ## The decision table
  *
@@ -27,6 +29,7 @@
  * | `verdict === 'passed'` | follow `on_pass`; `on_pass === 'done'` ends the flow |
  * | `verdict === 'failed'`, attribution `product` | follow the `product` target of `on_fail` (a string `on_fail` is that single target) |
  * | the repair target has no runs left | `waiting_human`, `errorCause: 'max_runs_exhausted'` |
+ * | `attempts` is exhausted | `waiting_human`, `errorCause: 'max_runs_exhausted'` |
  * | `verdict === 'failed'`, attribution `test` / `environment` / `unknown` | `waiting_human` — never an automatic repair |
  * | `on_fail` does not map `product` | `waiting_human` — there is no repair branch |
  * | target step is `once` and already passed this round | `skip` — no run consumed, no session opened, continue along its `on_pass` |
@@ -122,6 +125,21 @@ export const DECISION_REASONS = Object.freeze([
   'unknown_step',
   'skip_loop',
 ])
+
+/**
+ * The closed step-level retry fields (ADR 0011).
+ *
+ * `retryTarget` names the step a failed step should be sent back to, and
+ * `attempts` caps how many times that step may be entered across the whole
+ * flow record. Both are read by the *executor* while resolving an automatic
+ * repair; {@link decideNext} stays pure and keeps its existing jump-table
+ * semantics. Neither field widens {@link FAILURE_KINDS},
+ * {@link DECISION_REASONS} or {@link ERROR_CAUSES}.
+ */
+export const RETRY_FIELDS = Object.freeze(['retryTarget', 'attempts'])
+
+/** Largest accepted value of a step's `attempts` budget. */
+export const MAX_ATTEMPTS = 64
 
 /* -------------------------------------------------------------------------- *
  * Small helpers
@@ -317,6 +335,92 @@ export function isStepOnceSatisfied(flow, spec, stepName) {
   if (entry === undefined) return false
   if (entry.lastVerdict !== 'passed') return false
   return sameRound(entry, currentRound(flow))
+}
+
+/* -------------------------------------------------------------------------- *
+ * Step-level retry budget
+ * -------------------------------------------------------------------------- */
+
+/**
+ * Read a step's `attempts` cap.
+ *
+ * The cap is a positive integer within {@link MAX_ATTEMPTS}. Any other shape
+ * is treated as "no cap", the same way an unusable `max_runs` is.
+ *
+ * @param {object} spec - the effective FlowSpec
+ * @param {string} stepName - the step to look up
+ * @returns {number | undefined} the cap, or undefined when there is none
+ */
+export function stepAttempts(spec, stepName) {
+  const raw = stepSpec(spec, stepName)?.attempts
+  if (!Number.isInteger(raw) || raw <= 0 || raw > MAX_ATTEMPTS) return undefined
+  return raw
+}
+
+/**
+ * Read a step's `retryTarget`.
+ *
+ * The target must name a step declared in the spec (or the terminal keyword).
+ * An undeclared target is refused rather than guessed: a typo in a flow
+ * definition must not silently send work to a step that does not exist.
+ *
+ * @param {object} spec - the effective FlowSpec
+ * @param {string} stepName - the step to look up
+ * @returns {string | undefined} the target, or undefined when absent or undeclared
+ */
+export function stepRetryTarget(spec, stepName) {
+  const target = readString(stepSpec(spec, stepName)?.retryTarget)
+  if (target === undefined) return undefined
+  if (target === TERMINAL_STEP) return target
+  return stepSpec(spec, target) === undefined ? undefined : target
+}
+
+/**
+ * Resolve the automatic repair target of a failed step.
+ *
+ * This is a *planning* helper, not a change to {@link decideNext}. The engine
+ * keeps deciding from `on_fail` and its closed vocabularies; the executor
+ * uses this helper to ask whether the flow's own step-level retry fields
+ * override that target, and whether the declared attempt budget is spent.
+ *
+ * Resolution order: the failed step's `retryTarget` wins over its `on_fail`
+ * product branch. A `retryTarget` that is not a declared step is refused with
+ * `unknown_step` rather than guessed around. The number of times the resolved
+ * target has been entered is read from `flow.steps[target].retryEntries` (a
+ * whole-flow counter, not the round-anchored `runs` ledger), so a retry that
+ * opens a new round cannot erase the budget.
+ *
+ * @param {object} flow - the flow record
+ * @param {object} spec - the effective FlowSpec
+ * @param {string} failedStep - the step that just failed
+ * @returns {{ ok: true, retryTarget: string | null, attempts: number | null, used: number } |
+ *   { ok: false, reason: string, errorCause: string | null }} the plan
+ */
+export function planStepRetry(flow, spec, failedStep) {
+  const definition = stepSpec(spec, failedStep)
+  if (definition === undefined) {
+    return { ok: false, reason: 'unknown_step', errorCause: null }
+  }
+  const declared = readString(definition.retryTarget)
+  if (declared !== undefined && stepRetryTarget(spec, failedStep) === undefined) {
+    return { ok: false, reason: 'unknown_step', errorCause: null }
+  }
+  const onFail = definition.on_fail
+  const ordinary =
+    typeof onFail === 'string' ? readString(onFail) : isPlainObject(onFail) ? readString(onFail.product) : undefined
+  const retryTarget = stepRetryTarget(spec, failedStep) ?? ordinary ?? null
+
+  const attempts = stepAttempts(spec, failedStep) ?? stepAttempts(spec, retryTarget ?? '') ?? null
+  let used = 0
+  if (retryTarget !== null) {
+    const entry = ledgerEntry(flow, retryTarget)
+    const counted = entry?.retryEntries
+    used = Number.isInteger(counted) && counted >= 0 ? counted : 0
+  }
+  if (attempts !== null && used >= attempts) {
+    return { ok: false, reason: 'max_runs_exhausted', errorCause: 'max_runs_exhausted' }
+  }
+  return { ok: true, retryTarget, attempts, used }
 }
 
 /* -------------------------------------------------------------------------- *

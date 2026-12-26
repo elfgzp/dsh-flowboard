@@ -24,6 +24,111 @@ export const REPORT_TOOL_NAME = 'flowboard_report'
 /** The token prefix the core mints run tokens with. */
 export const RUN_TOKEN_PREFIX = 'fb-'
 
+/* -------------------------------------------------------------------------- *
+ * Attachment bounds
+ *
+ * A receipt may carry evidence paths, but the core never opens them: the
+ * paths are opaque strings on their way into `state.json` / `audit.jsonl`.
+ * They are therefore bounded like any other free-text field, and refused
+ * when they look like a traversal attempt or a credential container.
+ * -------------------------------------------------------------------------- */
+
+/** Largest number of attachment paths one receipt may carry. */
+export const MAX_ATTACHMENT_PATHS = 16
+
+/** Largest length of one attachment path, in characters. */
+export const MAX_ATTACHMENT_PATH_LENGTH = 512
+
+/**
+ * Path fragments that look like a credential container rather than evidence.
+ *
+ * These are *shapes*, not names of any particular system: a path that points
+ * into a credentials directory, names a token/key/secret file, or carries a
+ * query string is not an evidence artifact.
+ */
+const CREDENTIAL_PATH_PATTERNS = Object.freeze([
+  /(^|[\\/])\.(ssh|aws|config[\\/]gcloud|kube|gnupg)([\\/]|$)/i,
+  /(^|[\\/])(credentials|secrets?|tokens?|private[_-]?keys?|keystore|keychain|keyring)([\\/]|$)/i,
+  /(^|[\\/])(id_rsa|id_ed25519|id_ecdsa|\.?(env|npmrc|pypirc|netrc|htpasswd))([\w.-]*)([\\/]|$)/i,
+  /(^|[\\/])[^\\/]*\.(pem|p12|pfx|key|keystore|jks)([\\/]|$)/i,
+  /(^|[\\/])(credentials\.json|service[_-]?account[^\\/]*\.json)([\\/]|$)/i,
+  /(^|[\\/])[^\\/]*(access[_-]?token|api[_-]?key|secret[_-]?key|client[_-]?secret|private[_-]?key)[^\\/]*$/i,
+  /(^|[\\/])[^\\/]*(token|secret|credential)[^\\/]*\.(json|yaml|yml|toml|ini|conf|txt|log|env)([\\/]|$)/i,
+  /[?#]/,
+])
+
+/**
+ * Validate the attachment path list of a receipt.
+ *
+ * The list is bounded in count and in per-entry length. Each entry must be
+ * either an absolute POSIX/Windows path or a repository-relative path; a
+ * `..` segment, an empty segment, a NUL/control character, a URL-like
+ * scheme or query, and a credential-looking shape are refused. A passed
+ * verdict is required before the paths are accepted — evidence belongs to a
+ * concluded step, not to a failed one.
+ *
+ * @param {unknown} value - the candidate value
+ * @param {string} verdict - the receipt's verdict
+ * @returns {{ ok: true, paths?: string[] } | { ok: false, reason: string }} the outcome
+ */
+export function validateAttachmentPaths(value, verdict = 'passed') {
+  if (value === undefined) return { ok: true }
+  if (!Array.isArray(value)) {
+    return { ok: false, reason: 'attachmentPaths must be an array of path strings.' }
+  }
+  if (value.length > MAX_ATTACHMENT_PATHS) {
+    return {
+      ok: false,
+      reason: `attachmentPaths may carry at most ${MAX_ATTACHMENT_PATHS} entries.`,
+    }
+  }
+  if (verdict !== 'passed') {
+    return { ok: false, reason: 'attachmentPaths belongs to a passed receipt only.' }
+  }
+
+  /** @type {string[]} */
+  const paths = []
+  for (const entry of value) {
+    if (typeof entry !== 'string') {
+      return { ok: false, reason: 'attachmentPaths must contain only path strings.' }
+    }
+    const candidate = entry.trim()
+    if (candidate === '' || candidate.length > MAX_ATTACHMENT_PATH_LENGTH) {
+      return {
+        ok: false,
+        reason: `each attachment path must be 1..${MAX_ATTACHMENT_PATH_LENGTH} characters.`,
+      }
+    }
+    if (/[\u0000-\u001f\u007f]/.test(candidate)) {
+      return { ok: false, reason: 'an attachment path contains a control character.' }
+    }
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(candidate) || /[?#]/.test(candidate)) {
+      return { ok: false, reason: 'an attachment path must not be a URL or carry a query.' }
+    }
+    if (/\/\/|\\\\/.test(candidate.slice(candidate.startsWith('/') || candidate.startsWith('\\') ? 1 : 0))) {
+      return { ok: false, reason: 'an attachment path carries an empty segment.' }
+    }
+    const rawParts = candidate.split(/[\\/]+/)
+    const segments = rawParts.filter((segment) => segment !== '')
+    const emptyParts = rawParts.length - segments.length
+    const leading = segments.length > 0 && (candidate.startsWith('/') || candidate.startsWith('\\') || /^[a-zA-Z]:/.test(candidate)) ? 1 : 0
+    const trailing = candidate.endsWith('/') || candidate.endsWith('\\') ? 1 : 0
+    if (emptyParts > leading + trailing) {
+      return { ok: false, reason: 'an attachment path carries an empty segment.' }
+    }
+    if (segments.includes('..')) {
+      return { ok: false, reason: 'an attachment path must not contain a ".." segment.' }
+    }
+    for (const pattern of CREDENTIAL_PATH_PATTERNS) {
+      if (pattern.test(candidate)) {
+        return { ok: false, reason: 'an attachment path looks like a credential container.' }
+      }
+    }
+    paths.push(candidate)
+  }
+  return { ok: true, paths }
+}
+
 /**
  * Error codes this tool returns.
  *
@@ -72,6 +177,11 @@ export const REPORT_PARAMETERS = {
     ref: {
       type: 'string',
     },
+    attachmentPaths: {
+      type: 'array',
+      items: { type: 'string' },
+      maxItems: 16,
+    },
   },
   required: ['verdict', 'summary'],
   additionalProperties: false,
@@ -96,7 +206,9 @@ export const REPORT_DESCRIPTION =
   'Call it exactly once, when the step is done. verdict is "passed" or "failed"; ' +
   'failure_kind ("product", "test", "environment", or "unknown") is required only for ' +
   'a failed verdict; summary is a short factual account; failed_cases lists the ' +
-  'identifiers of the cases that failed. The receipt is bound to this step ' +
+  'identifiers of the cases that failed. A passed verdict may carry ' +
+  'attachmentPaths, a bounded list of evidence paths (absolute or repository-relative, ' +
+  'no ".." segments, no credential-like paths). The receipt is bound to this step ' +
   'automatically — do not pass a flow or step id.'
 
 /**
@@ -164,6 +276,7 @@ const ADMITTED_PARAMETERS = new Set([
   'summary',
   'failed_cases',
   'ref',
+  'attachmentPaths',
 ])
 
 /**
@@ -209,6 +322,9 @@ export function validateReceipt(input) {
     }
   }
 
+  const attachment = validateAttachmentPaths(input.attachmentPaths, verdict)
+  if (!attachment.ok) return { ok: false, reason: attachment.reason }
+
   let failureKind
   if (verdict === 'failed') {
     const given = readString(input.failure_kind)
@@ -229,6 +345,9 @@ export function validateReceipt(input) {
   if (failureKind !== undefined) receipt.failure_kind = failureKind
   const ref = readString(input.ref)
   if (ref !== undefined) receipt.ref = ref
+  if (attachment.paths !== undefined && attachment.paths.length > 0) {
+    receipt.attachmentPaths = attachment.paths
+  }
   return { ok: true, receipt }
 }
 
@@ -362,6 +481,9 @@ export function createReportTool(deps) {
       }
       if (validation.receipt.failure_kind !== undefined) {
         result.failure_kind = validation.receipt.failure_kind
+      }
+      if (validation.receipt.attachmentPaths !== undefined) {
+        result.attachmentPaths = validation.receipt.attachmentPaths
       }
       return result
     },

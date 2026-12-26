@@ -17,7 +17,18 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
-import { decideNext, normalizeFailureKind, DECISION_KINDS, ERROR_CAUSES } from '../src/lib/engine.js'
+import {
+  decideNext,
+  normalizeFailureKind,
+  planStepRetry,
+  stepAttempts,
+  stepRetryTarget,
+  DECISION_KINDS,
+  ERROR_CAUSES,
+  FAILURE_KINDS,
+  MAX_ATTEMPTS,
+  RETRY_FIELDS,
+} from '../src/lib/engine.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ENGINE_SOURCE = readFileSync(join(HERE, '..', 'src', 'lib', 'engine.js'), 'utf8')
@@ -475,6 +486,109 @@ test('normalizeFailureKind closes the vocabulary', async (t) => {
       assert.strictEqual(normalizeFailureKind(value), 'unknown')
     }
   })
+})
+
+/* -------------------------------------------------------------------------- *
+ * Step-level retry fields (ADR 0011)
+ * -------------------------------------------------------------------------- */
+
+/** A spec whose failed step names a retryTarget back to an earlier step. */
+const RETRY_SPEC = {
+  name: 'retry-target',
+  entry: 'build',
+  steps: {
+    build: { on_pass: 'verify' },
+    verify: { on_pass: 'done', on_fail: { product: 'patch' }, retryTarget: 'build', attempts: 2 },
+    patch: { on_pass: 'verify' },
+  },
+}
+
+test('the closed vocabularies are unchanged by the retry fields', () => {
+  assert.deepStrictEqual([...FAILURE_KINDS], ['product', 'test', 'environment', 'unknown'])
+  assert.deepStrictEqual([...DECISION_KINDS], ['advance', 'repair', 'done', 'waiting_human', 'skip'])
+  assert.ok(ERROR_CAUSES.includes('max_runs_exhausted'))
+  assert.deepStrictEqual([...RETRY_FIELDS], ['retryTarget', 'attempts'])
+})
+
+test('decideNext still computes the ordinary repair target', () => {
+  const decision = decideNext(
+    flow({ currentStep: 'verify' }),
+    RETRY_SPEC,
+    { verdict: 'failed', failureKind: 'product' },
+    NOW,
+  )
+  assert.strictEqual(decision.kind, 'repair')
+  assert.strictEqual(decision.nextStep, 'patch')
+  assert.strictEqual(decision.reason, 'product_failure')
+})
+
+test('stepRetryTarget reads a declared step and refuses an undeclared one', () => {
+  assert.strictEqual(stepRetryTarget(RETRY_SPEC, 'verify'), 'build')
+  assert.strictEqual(stepRetryTarget(RETRY_SPEC, 'build'), undefined)
+  assert.strictEqual(
+    stepRetryTarget({ steps: { a: { on_pass: 'done', retryTarget: 'ghost' } } }, 'a'),
+    undefined,
+  )
+  assert.strictEqual(
+    stepRetryTarget({ steps: { a: { on_pass: 'done', retryTarget: 'done' } } }, 'a'),
+    'done',
+  )
+})
+
+test('stepAttempts reads a bounded positive integer', () => {
+  assert.strictEqual(stepAttempts(RETRY_SPEC, 'verify'), 2)
+  assert.strictEqual(stepAttempts(RETRY_SPEC, 'build'), undefined)
+  for (const bad of [0, -1, 1.5, '2', null, MAX_ATTEMPTS + 1]) {
+    assert.strictEqual(stepAttempts({ steps: { a: { attempts: bad } } }, 'a'), undefined)
+  }
+  assert.strictEqual(stepAttempts({ steps: { a: { attempts: MAX_ATTEMPTS } } }, 'a'), MAX_ATTEMPTS)
+})
+
+test('planStepRetry sends a failure back to the named step instead of the repair branch', () => {
+  const plan = planStepRetry(flow({ currentStep: 'verify' }), RETRY_SPEC, 'verify')
+  assert.deepStrictEqual(plan, { ok: true, retryTarget: 'build', attempts: 2, used: 0 })
+})
+
+test('planStepRetry refuses an undeclared retryTarget without guessing', () => {
+  const spec = { steps: { verify: { on_pass: 'done', on_fail: 'patch', retryTarget: 'ghost' }, patch: { on_pass: 'done' } } }
+  assert.deepStrictEqual(planStepRetry(flow({ currentStep: 'verify' }), spec, 'verify'), {
+    ok: false, reason: 'unknown_step', errorCause: null,
+  })
+})
+
+test('planStepRetry refuses a step that is not declared at all', () => {
+  assert.deepStrictEqual(planStepRetry(flow(), RETRY_SPEC, 'ghost'), {
+    ok: false, reason: 'unknown_step', errorCause: null,
+  })
+})
+
+test('planStepRetry stops when the attempts budget is spent', () => {
+  const current = flow({ currentStep: 'verify', steps: { build: { runs: 2, retryEntries: 2 } } })
+  assert.deepStrictEqual(planStepRetry(current, RETRY_SPEC, 'verify'), {
+    ok: false, reason: 'max_runs_exhausted', errorCause: 'max_runs_exhausted',
+  })
+})
+
+test('planStepRetry counts the whole-flow ledger, not the round-anchored runs', () => {
+  const current = flow({ currentStep: 'verify', round: 4, steps: { build: { runs: 0, retryEntries: 1 } } })
+  const plan = planStepRetry(current, RETRY_SPEC, 'verify')
+  assert.strictEqual(plan.ok, true)
+  assert.strictEqual(plan.used, 1)
+  assert.strictEqual(plan.attempts, 2)
+})
+
+test('planStepRetry falls back to the on_fail product branch when no target is declared', () => {
+  const plan = planStepRetry(flow(), SPEC, 'review')
+  assert.deepStrictEqual(plan, { ok: true, retryTarget: 'fix', attempts: null, used: 0 })
+})
+
+test('planStepRetry does not mutate the flow or the spec', () => {
+  const current = flow({ currentStep: 'verify' })
+  const snapshot = structuredClone(current)
+  const specSnapshot = structuredClone(RETRY_SPEC)
+  planStepRetry(current, RETRY_SPEC, 'verify')
+  assert.deepStrictEqual(current, snapshot)
+  assert.deepStrictEqual(RETRY_SPEC, specSnapshot)
 })
 
 /* -------------------------------------------------------------------------- *

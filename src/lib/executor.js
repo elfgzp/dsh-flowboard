@@ -30,7 +30,9 @@
  *   session transaction (workspace, presets, title, prompt).
  * - **No prose is read.** A receipt is a structured object; its `verdict`
  *   and `failureKind` are the only inputs. `summary` is stored for the
- *   panel and never influences a decision.
+ *   panel and never influences a decision. `attachmentPaths` is evidence
+ *   metadata only: recorded, never resolved, never opened, never read by
+ *   the engine.
  * - **No second opinion.** A missing receipt is a missing receipt: the step
  *   goes to `waiting_human` with `report_missing`. The executor never asks
  *   the model again, and never guesses a verdict.
@@ -46,7 +48,8 @@
  *
  * The event names are closed ({@link AUDIT_EVENTS}) and every line carries
  * the same field set: `ts`, `event`, `flowId`, `subject`, `step`, `round`,
- * `sessionId`, `verdict`, `failureKind`, `errorCause`, `detail`.
+ * `sessionId`, `verdict`, `failureKind`, `errorCause`, `detail`,
+ * `attachmentPaths`, `retryTarget`, `attempts`.
  *
  * The error causes are closed too ({@link ERROR_CAUSES}) and match the
  * engine's vocabulary, so a cause raised here and a cause raised by the
@@ -58,7 +61,15 @@
 import fs from 'node:fs'
 import { isAbsolute } from 'node:path'
 
-import { decideNext, normalizeFailureKind, planStepEntry } from './engine.js'
+import {
+  decideNext,
+  normalizeFailureKind,
+  planStepEntry,
+  planStepRetry,
+  stepAttempts,
+  stepRetryTarget,
+} from './engine.js'
+import { validateAttachmentPaths } from './receipt.js'
 import { newFlowId, newRunToken } from './store.js'
 import {
   AUDIT_EVENT_DEDUPLICATED,
@@ -330,13 +341,16 @@ export function buildSessionTitle(subjectId, step, token) {
  *
  * The tool speaks `failure_kind` / `failed_cases`; the engine speaks
  * `failureKind` / `failedCases`. The translation happens here, once, so
- * neither side has to know about the other's spelling.
+ * neither side has to know about the other's spelling. `attachmentPaths`
+ * keeps its wire spelling and is validated with the very same bounded
+ * validator the tool uses, so a receipt arriving through the hook cannot
+ * widen the contract.
  *
  * A receipt that carries no verdict is *not* repaired here: it is handed to
  * the engine as it is, and the engine refuses it as `report_invalid`.
  *
  * @param {unknown} raw - the receipt the tool recorded
- * @returns {{ verdict: string | undefined, summary: string, failedCases: string[], failureKind: string | null } | null} the translated receipt, or null when there is no receipt
+ * @returns {{ verdict: string | undefined, summary: string, failedCases: string[], failureKind: string | null, attachmentPaths: string[] } | null} the translated receipt, or null when there is no receipt
  */
 export function translateReceipt(raw) {
   if (!isPlainObject(raw)) return null
@@ -350,7 +364,9 @@ export function translateReceipt(raw) {
   const failedCases = source.filter((entry) => typeof entry === 'string')
   const attribution = raw.failure_kind ?? raw.failureKind ?? raw.kind
   const failureKind = verdict === 'failed' ? normalizeFailureKind(attribution) : null
-  return { verdict, summary, failedCases, failureKind }
+  const attachment = validateAttachmentPaths(raw.attachmentPaths, verdict ?? '')
+  const attachmentPaths = attachment.ok && attachment.paths !== undefined ? attachment.paths : []
+  return { verdict, summary, failedCases, failureKind, attachmentPaths }
 }
 
 /* -------------------------------------------------------------------------- *
@@ -461,7 +477,9 @@ export function createExecutor(deps = {}) {
    * record that sometimes omits a field cannot be grouped by it. The body
    * may contribute extra fields (`kind`, `source`, `deliveryId`,
    * `dedupeKey`, `title`, `mergeReason`); the fixed fields win over the
-   * body except for `event`, which the body owns.
+   * body except for `event`, which the body owns. The three P9 fields
+   * (`attachmentPaths`, `retryTarget`, `attempts`) are fixed too, so
+   * every audit line can be grouped by them.
    *
    * @param {object} base - the record body (an `auditEventReceived` result, for example)
    * @param {object} [fields] - the fixed fields
@@ -481,6 +499,9 @@ export function createExecutor(deps = {}) {
     record.failureKind = fields.failureKind ?? null
     record.errorCause = fields.errorCause ?? null
     record.detail = fields.detail ?? null
+    record.attachmentPaths = Array.isArray(fields.attachmentPaths) ? fields.attachmentPaths : []
+    record.retryTarget = fields.retryTarget ?? null
+    record.attempts = fields.attempts ?? null
     return audit.append(record)
   }
 
@@ -848,6 +869,8 @@ export function createExecutor(deps = {}) {
         record.status = 'running'
         record.updatedAt = ts
         record.errorCause = null
+        record.retryTarget = stepRetryTarget(spec, stepName) ?? null
+        record.attempts = stepAttempts(spec, stepName) ?? null
       }
     })
 
@@ -905,6 +928,8 @@ export function createExecutor(deps = {}) {
         round: flow.round ?? null,
         sessionId,
         detail: reason,
+        retryTarget: stepRetryTarget(spec, stepName) ?? null,
+        attempts: stepAttempts(spec, stepName) ?? null,
       },
     )
 
@@ -990,6 +1015,9 @@ export function createExecutor(deps = {}) {
       model: readModel(event.model) ?? null,
       errorCause: null,
       failureKind: null,
+      attachmentPaths: [],
+      retryTarget: null,
+      attempts: null,
       createdAt: ts,
       updatedAt: ts,
     }
@@ -1133,6 +1161,13 @@ export function createExecutor(deps = {}) {
     const verdict = translated?.verdict ?? null
     const failureKind = translated?.failureKind ?? null
     const summary = translated?.summary ?? ''
+    const attachmentPaths = translated?.attachmentPaths ?? []
+
+    // Step-level retry fields belong to the flow's own definition, not to
+    // the receipt. The engine's decision is untouched; this plan only says
+    // whether a declared retryTarget may be entered and how much of its
+    // attempts budget is left.
+    const retry = planStepRetry(flowRecord(flowId) ?? {}, spec, step)
 
     await store.update((state) => {
       if (!isPlainObject(state.receipts)) state.receipts = {}
@@ -1147,6 +1182,9 @@ export function createExecutor(deps = {}) {
         failureKind,
         summary,
         failedCases: translated?.failedCases ?? [],
+        attachmentPaths,
+        retryTarget: retry.ok ? retry.retryTarget : null,
+        attempts: retry.ok ? retry.attempts : null,
         applied: true,
         ts,
       }
@@ -1159,6 +1197,9 @@ export function createExecutor(deps = {}) {
       if (isPlainObject(record)) {
         record.updatedAt = ts
         record.currentStep = step
+        record.attachmentPaths = attachmentPaths
+        record.retryTarget = retry.ok ? retry.retryTarget : null
+        record.attempts = retry.ok ? retry.attempts : null
         if (!isPlainObject(record.steps)) record.steps = {}
         const ledger = isPlainObject(record.steps[step]) ? record.steps[step] : { runs: 0 }
         ledger.runs = (Number.isInteger(ledger.runs) ? ledger.runs : 0) + 1
@@ -1166,6 +1207,11 @@ export function createExecutor(deps = {}) {
         ledger.lastFailureKind = failureKind
         ledger.lastSummary = summary
         ledger.round = round ?? record.round ?? null
+        ledger.retryTarget = retry.ok ? retry.retryTarget : null
+        ledger.attempts = retry.ok ? retry.attempts : null
+        ledger.retryEntries =
+          (Number.isInteger(ledger.retryEntries) ? ledger.retryEntries : 0) +
+          (retry.ok && retry.retryTarget !== null && step === retry.retryTarget ? 1 : 0)
         record.steps[step] = ledger
       }
 
@@ -1192,11 +1238,14 @@ export function createExecutor(deps = {}) {
         failureKind,
         errorCause: translated === null ? 'report_missing' : null,
         detail: translated === null ? 'no receipt was submitted' : 'receipt filed',
+        attachmentPaths,
+        retryTarget: retry.ok ? retry.retryTarget : null,
+        attempts: retry.ok ? retry.attempts : null,
       },
     )
 
     const current = flowRecord(flowId)
-    const decision = decideNext(
+    let decision = decideNext(
       { ...current, currentStep: step },
       spec,
       translated === null
@@ -1209,6 +1258,58 @@ export function createExecutor(deps = {}) {
           },
       now(),
     )
+
+    // A product failure may be sent back to a declared retryTarget instead
+    // of re-running the ordinary on_fail branch. This is a *bounded target
+    // substitution*, not a new decision kind, reason or error cause: the
+    // engine's deterministic decision table stays exactly as it was, and
+    // the target is planned from the flow spec before the decision is
+    // applied. An undeclared target or a spent attempts budget stops the
+    // flow for a human through the existing max_runs_exhausted cause.
+    if (decision.kind === 'repair') {
+      if (!retry.ok) {
+        decision = {
+          kind: 'waiting_human',
+          nextStep: null,
+          reason: retry.reason,
+          errorCause: retry.errorCause,
+        }
+      } else if (retry.retryTarget !== null && retry.retryTarget !== decision.nextStep) {
+        const plan = planStepEntry(flowRecord(flowId) ?? current, spec, retry.retryTarget)
+        if (!plan.ok) {
+          decision = {
+            kind: 'waiting_human',
+            nextStep: null,
+            reason: plan.reason,
+            errorCause: plan.errorCause,
+          }
+        } else if (plan.nextStep === 'done') {
+          decision = { kind: 'done', nextStep: null, reason: 'done', errorCause: null }
+        } else {
+          decision = {
+            kind: 'repair',
+            nextStep: plan.nextStep,
+            reason: 'product_failure',
+            errorCause: null,
+          }
+        }
+      }
+    }
+
+    if (decision.kind === 'repair' && decision.nextStep !== null && retry.ok && retry.attempts !== null) {
+      // The retry budget is a whole-flow counter: entering the target
+      // consumes one attempt regardless of the round the retry opens in.
+      await store.update((state) => {
+        const record = isPlainObject(state.flows) ? state.flows[flowId] : undefined
+        if (!isPlainObject(record)) return
+        if (!isPlainObject(record.steps)) record.steps = {}
+        const ledger = isPlainObject(record.steps[decision.nextStep])
+          ? record.steps[decision.nextStep]
+          : { runs: 0 }
+        ledger.retryEntries = (Number.isInteger(ledger.retryEntries) ? ledger.retryEntries : 0) + 1
+        record.steps[decision.nextStep] = ledger
+      })
+    }
 
     if (decision.kind === 'advance' || decision.kind === 'repair' || decision.kind === 'skip') {
       const nextStep = decision.nextStep
@@ -1236,6 +1337,9 @@ export function createExecutor(deps = {}) {
           sessionId,
           verdict,
           failureKind,
+          attachmentPaths,
+          retryTarget: retry.ok ? retry.retryTarget : null,
+          attempts: retry.ok ? retry.attempts : null,
           detail: decision.reason,
         },
       )
@@ -1258,6 +1362,7 @@ export function createExecutor(deps = {}) {
         verdict,
         failureKind,
         detail: decision.reason,
+        attachmentPaths,
       })
       return { ok: true, decision }
     }
@@ -1271,6 +1376,9 @@ export function createExecutor(deps = {}) {
       failureKind,
       verdict,
       detail: decision.reason,
+      attachmentPaths,
+      retryTarget: retry.ok ? retry.retryTarget : null,
+      attempts: retry.ok ? retry.attempts : null,
     })
     return { ok: true, decision }
   }
@@ -1563,14 +1671,35 @@ export function createExecutor(deps = {}) {
       }
     }
 
-    // The retry runs the step the flow stopped at — and only that step.
-    const step = readString(flow.currentStep)
-    if (step === undefined) {
+    // The retry runs the step the flow stopped at — and only that step. A
+    // step that declares `retryTarget` may instead ask the human-facing
+    // retry to go back to that named step; an undeclared target or a spent
+    // attempts budget is not guessed around.
+    const stoppedAt = readString(flow.currentStep)
+    if (stoppedAt === undefined) {
       return {
         ok: false,
         code: RETRY_CODES.FLOW_NOT_RETRYABLE,
         flowId: id,
         detail: `flow "${id}" carries no current step`,
+      }
+    }
+    const retryPlan = planStepRetry(flow, spec, stoppedAt)
+    if (!retryPlan.ok) {
+      return {
+        ok: false,
+        code: RETRY_CODES.FLOW_NOT_RETRYABLE,
+        flowId: id,
+        detail: `flow "${id}" cannot be retried: ${retryPlan.reason}`,
+      }
+    }
+    const step = retryPlan.retryTarget ?? stoppedAt
+    if (step === 'done') {
+      return {
+        ok: false,
+        code: RETRY_CODES.FLOW_NOT_RETRYABLE,
+        flowId: id,
+        detail: `flow "${id}" names a terminal retry target`,
       }
     }
 
@@ -1591,6 +1720,9 @@ export function createExecutor(deps = {}) {
         nextRound,
         ts,
         reason: options.reason ?? null,
+        stoppedAt,
+        retryTarget: retryPlan.retryTarget,
+        attempts: retryPlan.attempts,
       })
     } finally {
       retryingFlows.delete(id)
@@ -1607,7 +1739,10 @@ export function createExecutor(deps = {}) {
    * @returns {Promise<object>} the outcome
    */
   async function runRetry(options) {
-    const { id, flow, spec, step, previousErrorCause, previousRound, nextRound, ts, reason } = options
+    const {
+      id, flow, spec, step, previousErrorCause, previousRound, nextRound, ts, reason,
+      stoppedAt, retryTarget, attempts,
+    } = options
 
     // ① The old run is superseded, and the Delivery of this question is
     //    closed. Both happen before the new run is dispatched, so a sweep
@@ -1638,6 +1773,12 @@ export function createExecutor(deps = {}) {
         record.errorCause = null
         record.updatedAt = ts
         record.waitingSince = null
+        if (retryTarget !== null && attempts !== null) {
+          if (!isPlainObject(record.steps)) record.steps = {}
+          const ledger = isPlainObject(record.steps[step]) ? record.steps[step] : { runs: 0 }
+          ledger.retryEntries = (Number.isInteger(ledger.retryEntries) ? ledger.retryEntries : 0) + 1
+          record.steps[step] = ledger
+        }
       }
     })
 
@@ -1650,6 +1791,9 @@ export function createExecutor(deps = {}) {
         previousDeliveryId,
         previousRound,
         reason,
+        stoppedAt,
+        retryTarget,
+        attempts,
       },
       {
         flowId: id,
@@ -1658,6 +1802,8 @@ export function createExecutor(deps = {}) {
         round: nextRound,
         errorCause: previousErrorCause,
         detail: reason,
+        retryTarget,
+        attempts,
       },
     )
 

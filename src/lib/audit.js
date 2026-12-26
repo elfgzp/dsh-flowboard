@@ -22,11 +22,39 @@ import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 
+import { scrubSecretValues } from './routes.js'
+
 /** Largest size of one audit segment, in bytes. */
 export const AUDIT_MAX_BYTES = 5 * 1024 * 1024
 
 /** Number of audit segments kept, including the active one. */
 export const AUDIT_MAX_SEGMENTS = 3
+
+/**
+ * Collect the values of environment variables whose names look like
+ * credentials.
+ *
+ * A receipt's evidence paths are free text from the model. Even after the
+ * path validator refuses credential-looking shapes, a path could quote a
+ * value that a redactor does not recognize. This generic collector is the
+ * last fence before an audit record is serialized or read back out.
+ *
+ * @returns {string[]} the values, longest first
+ */
+export function auditSecretValues() {
+  const values = []
+  let env
+  try {
+    env = process.env ?? {}
+  } catch {
+    return values
+  }
+  for (const [name, value] of Object.entries(env)) {
+    if (!/(^|_)(TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL|PAT|COOKIE)(_|$)/i.test(name)) continue
+    if (typeof value === 'string' && value.length >= 8) values.push(value)
+  }
+  return values.sort((a, b) => b.length - a.length)
+}
 
 /**
  * Report a failure without letting it reach the caller.
@@ -140,7 +168,8 @@ export async function rotateIfNeeded(auditFile, incomingBytes = 0) {
 export async function append(auditFile, line, options = {}) {
   let payload
   try {
-    payload = `${JSON.stringify(line ?? {})}\n`
+    const scrubbed = scrubSecretValues(line ?? {}, auditSecretValues())
+    payload = `${JSON.stringify(scrubbed)}\n`
   } catch (error) {
     reportFailure(error, 'cannot serialize an audit record', options.ctx)
     return false
@@ -204,7 +233,14 @@ export function openAudit(auditFile, options = {}) {
     async read() {
       try {
         const text = await fsp.readFile(auditFile, 'utf8')
-        return text.split('\n').filter((line) => line.trim() !== '')
+        return text
+          .split('\n')
+          .filter((line) => line.trim() !== '')
+          .map((line) => {
+            const scrubbed = scrubSecretValues(line, auditSecretValues())
+            return typeof scrubbed === 'string' ? scrubbed : ''
+          })
+          .filter((line) => line !== '')
       } catch (error) {
         if (error?.code === 'ENOENT') return []
         throw error

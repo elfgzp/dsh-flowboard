@@ -1033,3 +1033,121 @@ test('a receipt is translated into the engine spelling', () => {
   // No receipt at all is null, not an empty object.
   assert.equal(translateReceipt(null), null)
 })
+
+/* -------------------------------------------------------------------------- *
+ * P9-K1: attachment paths and step-level retry fields
+ * -------------------------------------------------------------------------- */
+
+test('translateReceipt keeps bounded attachment paths on a passed receipt', () => {
+  const paths = ['/tmp/evidence/run.png', 'docs/images/result.png']
+  const translated = translateReceipt({ verdict: 'passed', summary: 'ok', attachmentPaths: paths })
+  assert.deepEqual(translated.attachmentPaths, paths)
+})
+
+test('translateReceipt drops illegal attachment paths', () => {
+  for (const candidate of ['not-an-array', ['docs/../run.png'], ['/tmp/.env'], [42]]) {
+    const translated = translateReceipt({ verdict: 'passed', summary: 'ok', attachmentPaths: candidate })
+    assert.deepEqual(translated.attachmentPaths, [])
+  }
+  assert.deepEqual(
+    translateReceipt({ verdict: 'failed', summary: 'x', attachmentPaths: ['evidence/run.png'] }).attachmentPaths,
+    [],
+  )
+})
+
+test('a passed receipt files attachmentPaths into state.json and audit.jsonl', async () => {
+  const { store, audit, executor, stateFile } = createFixture()
+  const started = await executor.handleEvent(makeEvent())
+  const paths = ['/tmp/evidence/run.png', 'docs/images/result.png']
+
+  await executor.onReceipt({
+    token: started.runToken,
+    flowId: started.flowId,
+    step: 'review',
+    round: 1,
+    sessionId: 'session-1',
+    receipt: { verdict: 'passed', summary: 'e2e evidence', attachmentPaths: paths },
+  })
+  await executor.flushReceipts()
+
+  assert.deepEqual(store.state.receipts[started.runToken].attachmentPaths, paths)
+  assert.deepEqual(store.state.flows[started.flowId].attachmentPaths, paths)
+  // `/flows` view and the durable ledger both carry the fields.
+  assert.deepEqual(JSON.parse(fs.readFileSync(stateFile, 'utf8')).receipts[started.runToken].attachmentPaths, paths)
+
+  const reported = audit.lines.find((line) => line.event === 'flow.step_reported')
+  assert.deepEqual(reported.attachmentPaths, paths)
+  // The spec's on_fail product branch is the declared fallback target.
+  assert.equal(reported.retryTarget, 'fix')
+  assert.equal(reported.attempts, null)
+  const advanced = audit.lines.find((line) => line.event === 'flow.advanced')
+  assert.deepEqual(advanced.attachmentPaths, paths)
+  // Every audit line carries the three fixed P9 fields.
+  for (const line of audit.lines) {
+    assert.ok(Array.isArray(line.attachmentPaths))
+    assert.ok(Object.hasOwn(line, 'retryTarget'))
+    assert.ok(Object.hasOwn(line, 'attempts'))
+  }
+})
+
+test('an illegal attachment path cannot reach the ledger through the hook', async () => {
+  const { store, audit, executor } = createFixture()
+  const started = await executor.handleEvent(makeEvent())
+  await executor.onReceipt({
+    token: started.runToken,
+    flowId: started.flowId,
+    step: 'review',
+    receipt: { verdict: 'passed', summary: 'ok', attachmentPaths: ['docs/../run.png'] },
+  })
+  await executor.flushReceipts()
+  assert.deepEqual(store.state.receipts[started.runToken].attachmentPaths, [])
+  assert.deepEqual(audit.lines.find((line) => line.event === 'flow.step_reported').attachmentPaths, [])
+})
+
+test('a retryTarget sends a product failure back to the named step, bounded by attempts', async () => {
+  const spec = {
+    name: 'retry-loop',
+    entry: 'build',
+    steps: {
+      build: { prompt: 'build', on_pass: 'verify', max_runs: 3 },
+      verify: {
+        prompt: 'verify',
+        on_pass: 'done',
+        on_fail: { product: 'patch' },
+        retryTarget: 'build',
+        attempts: 2,
+        max_runs: 3,
+      },
+      patch: { prompt: 'patch', on_pass: 'verify' },
+    },
+  }
+  const { store, runtime, executor } = createFixture({ flows: new Map([[spec.name, spec]]) })
+  const started = await executor.handleEvent(makeEvent({ workflow: spec.name }))
+  assert.equal(started.step, 'build')
+
+  // build passes, verify fails with product: the declared target wins.
+  const report = async (step, verdict, failureKind = undefined) => {
+    const token = Object.values(store.state.pendingRuns)
+      .filter((run) => run.step === step && run.receipt === undefined && run.superseded !== true)
+      .map((run) => Object.keys(store.state.pendingRuns).find((key) => store.state.pendingRuns[key] === run))[0]
+    await executor.onReceipt({
+      token,
+      flowId: started.flowId,
+      step,
+      round: store.state.flows[started.flowId].round,
+      sessionId: 'session-1',
+      receipt: { verdict, summary: 'ok', ...(failureKind === undefined ? {} : { failure_kind: failureKind }) },
+    })
+    await executor.flushReceipts()
+    return { token }
+  }
+
+  await report('build', 'passed')
+  assert.equal(store.state.flows[started.flowId].currentStep, 'verify')
+  const first = await report('verify', 'failed', 'product')
+  assert.ok(typeof first.token === 'string')
+  assert.equal(store.state.flows[started.flowId].currentStep, 'build')
+  assert.equal(runtime.deliveries.length, 3)
+  assert.equal(store.state.flows[started.flowId].retryTarget, null)
+  assert.equal(store.state.flows[started.flowId].attempts, null)
+})

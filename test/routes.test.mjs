@@ -27,7 +27,11 @@ import {
   API_PREFIX,
   INGEST_PATH,
   createRoutes,
+  scrubSecretValues,
+  toFlowView,
+  toWorkflowView,
 } from '../src/lib/routes.js'
+import { auditSecretValues } from '../src/lib/audit.js'
 import {
   LOOPBACK_SOURCE_ID,
   MANUAL_SOURCE_ID,
@@ -582,6 +586,9 @@ test('GET /flows maps the ledger records onto the panel view', async () => {
     updatedAt: 1_700_000_000_000,
     sessionId: 'session-7',
     steps: { review: { runs: 1 } },
+    attachmentPaths: [],
+    retryTarget: null,
+    attempts: null,
   })
 })
 
@@ -685,6 +692,9 @@ test('GET /flows carries the session of the current round pending run', async ()
   assert.deepEqual(body.data[0], {
     ...runningFlowRecord(),
     sessionId: 'session-2',
+    attachmentPaths: [],
+    retryTarget: null,
+    attempts: null,
   })
 })
 
@@ -951,6 +961,85 @@ test('GET /events falls back to the default limit for a nonsense limit', async (
 
   assert.equal(response.status, 200)
   assert.equal(response.json().data.length, 1)
+})
+
+/* -------------------------------------------------------------------------- *
+ * P9-K1: bounded views and output scrubbing
+ * -------------------------------------------------------------------------- */
+
+test('toWorkflowView exposes the step-level retry fields', () => {
+  const view = toWorkflowView({
+    name: 'retry-loop',
+    entry: 'build',
+    steps: {
+      build: { on_pass: 'verify' },
+      verify: { on_pass: 'done', retryTarget: 'build', attempts: 2 },
+    },
+  })
+  assert.equal(view.steps[1].retryTarget, 'build')
+  assert.equal(view.steps[1].attempts, 2)
+  assert.equal(view.steps[0].retryTarget, null)
+  assert.equal(view.steps[0].attempts, null)
+})
+
+test('toFlowView exposes attachmentPaths, retryTarget and attempts', () => {
+  const view = toFlowView({
+    id: 'flow-9',
+    status: 'running',
+    currentStep: 'verify',
+    round: 2,
+    attachmentPaths: ['/tmp/evidence/run.png'],
+    retryTarget: 'build',
+    attempts: 2,
+  })
+  assert.deepEqual(view.attachmentPaths, ['/tmp/evidence/run.png'])
+  assert.equal(view.retryTarget, 'build')
+  assert.equal(view.attempts, 2)
+
+  const bare = toFlowView({ id: 'flow-8' })
+  assert.deepEqual(bare.attachmentPaths, [])
+  assert.equal(bare.retryTarget, null)
+  assert.equal(bare.attempts, null)
+})
+
+test('GET /events carries the P9 fields and scrubs credential-shaped values', async () => {
+  const name = 'FLOWBOARD_TEST_SECRET_KEY'
+  const value = 'flowboard-probe-secret-value-123456'
+  const previous = process.env[name]
+  process.env[name] = value
+  try {
+    assert.ok(auditSecretValues().includes(value))
+    const audit = fakeAudit([
+      {
+        event: 'flow.step_reported',
+        flowId: 'flow-1',
+        step: 'verify',
+        attachmentPaths: ['/tmp/evidence/run.png'],
+        retryTarget: 'build',
+        attempts: 2,
+        detail: `mentioned ${value}`,
+      },
+    ])
+    const { api, call } = createFixture({ audit })
+    const response = await call(api, fakeRequest('GET', `${API_PREFIX}/events`))
+    assert.equal(response.status, 200)
+    const record = response.json().data[0]
+    assert.deepEqual(record.attachmentPaths, ['/tmp/evidence/run.png'])
+    assert.equal(record.retryTarget, 'build')
+    assert.equal(record.attempts, 2)
+    assert.ok(!JSON.stringify(record).includes(value))
+    assert.ok(JSON.stringify(record).includes('[redacted]'))
+  } finally {
+    if (previous === undefined) delete process.env[name]
+    else process.env[name] = previous
+  }
+})
+
+test('scrubSecretValues keeps the event envelope shape when a value is scrubbed', () => {
+  const value = 'flowboard-probe-secret-value-123456'
+  const scrubbed = scrubSecretValues({ ok: true, data: { detail: `saw ${value}` } }, [value])
+  assert.equal(scrubbed.ok, true)
+  assert.equal(scrubbed.data.detail, 'saw [redacted]')
 })
 
 /* -------------------------------------------------------------------------- *
