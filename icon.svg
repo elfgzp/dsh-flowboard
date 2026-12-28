@@ -1,9 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"
-     fill="none" stroke="currentColor" stroke-width="1.8"
-     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-  <!-- 流程看板：两个节点由一条流转路径相连，表达「事件驱动的一条流程」 -->
-  <rect x="3" y="3" width="6" height="6" rx="1.4" />
-  <rect x="15" y="15" width="6" height="6" rx="1.4" />
-  <path d="M9 6h6a3 3 0 0 1 3 3v6" />
-  <path d="M15 18H9a3 3 0 0 1-3-3V9" />
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" aria-hidden="true" viewBox="0 0 24 24"><rect width="6" height="6" x="3" y="3" rx="1.4"/><rect width="6" height="6" x="15" y="15" rx="1.4"/><path d="M9 6h6a3 3 0 0 1 3 3v6"/><path d="M15 18H9a3 3 0 0 1-3-3V9"/></svg>
