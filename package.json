@@ -43,7 +43,7 @@
   ],
   "engines": {
     "node": "^22.19.0 || >=24.0.0",
-    "dsh": "^0.3.0-rc.2"
+    "dsh": ">=0.3.0-rc.2"
   },
   "dsh": {
     "bundle": {
@@ -59,7 +59,7 @@
     },
     "compatibility": {
       "dshReleases": {
-        "0.3.0-rc.2+": "compatible"
+        ">=0.3.0-rc.2": "compatible"
       }
     }
   }
