@@ -24,3 +24,5 @@ export {
 export { redactSecrets } from './sources.js'
 
 export { getByPath, hasPath, interpolate, interpolateValue, isValidPath, parsePath } from './jsonpath.js'
+
+export { createDispatchWorkflow, resolveTarget, reviewProgress } from './dispatch-source.js'

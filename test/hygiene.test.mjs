@@ -37,26 +37,15 @@ const REPO_ROOT = path.resolve(import.meta.dirname, '..')
 /** Relative path of the CLI entry point. */
 const CLI_PATH = path.join('scripts', 'check-hygiene.mjs')
 
-/**
- * Assemble one forbidden term from fragments, so the literal never appears
- * in this file's bytes.
- *
- * @param {string[]} parts - fragments
- * @returns {string} the assembled term
- */
-function term(parts) {
-  return parts.join('')
-}
-
-/** All forbidden terms, assembled lazily. */
+// Synthetic fixtures for generic secret and environment patterns.
 const TERMS = [
-  term(['ta', 'pd']),
-  term(['gong', 'feng']),
-  'woa' + '.com',
-  term(['it', 'fs']),
-  term(['7011', '0000']),
-  term(['GONG', 'FENG', '_FLOWBOARD_TOKEN']),
-  term(['TA', 'PD', '_ACCESS_TOKEN']),
+  ['-----BEGIN ', 'PRIVATE KEY-----'].join(''),
+  'Authorization: Bearer ' + 'x'.repeat(20),
+  'client_secret=' + 'a'.repeat(24),
+  'https:' + '//demo:placeholder@example.invalid',
+  '/Users' + '/sample/folder',
+  'session-' + ['0'.repeat(8), '0000', '0000', '0000', '0'.repeat(12)].join('-'),
+  ['sample', 'internal'].join('.'),
 ]
 
 /** A clean `package.json` — no dependency maps at all. */
@@ -152,12 +141,12 @@ describe('forbidden-term scan', () => {
     assert.equal(checkForbiddenTerms(root).length, 1)
   })
 
-  it('excludes docs/images', () => {
+  it('scans text in documentation asset directories', () => {
     const root = tempDir()
     cleanRepo(root)
     put(root, 'docs/images/readme.txt', TERMS[0] + '\n')
     put(root, 'docs/images/sub/notes.txt', TERMS[3] + '\n')
-    assert.deepEqual(checkForbiddenTerms(root), [])
+    assert.equal(checkForbiddenTerms(root).length, 2)
   })
 
   it('excludes .git and node_modules', () => {

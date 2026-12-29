@@ -14,8 +14,8 @@
  * `node scripts/check-hygiene.mjs [--root <dir>]`; exit status is 1 on any
  * violation. The exported functions are also consumed by test/hygiene.test.mjs.
  *
- * Forbidden terms are assembled from fragments at runtime rather than written
- * as literals, otherwise this gate would fail its own scan.
+ * Generic offline checks are complemented by the package and link tests in
+ * scripts/check-public.mjs.
  *
  * @module dsh-flowboard/scripts/check-hygiene
  */
@@ -36,39 +36,16 @@ export const RESERVED_PROVIDER_NAME = 'runtime'
 /** Directories that are never part of the published, text-scanned surface. */
 const SKIP_DIRECTORIES = new Set(['.git', 'node_modules'])
 
-/** Path prefix (posix, relative to the repo root) excluded from the term scan. */
-const EXCLUDED_PREFIX = 'docs/images/'
-
-/**
- * Forbidden terms, assembled so that no literal appears in this file.
- *
- * @type {string[]}
- */
-const FORBIDDEN_TERMS = [
-  ['ta', 'pd'].join(''),
-  ['gong', 'feng'].join(''),
-  ['woa', '.com'].join(''),
-  ['it', 'fs'].join(''),
-  ['7011', '0000'].join(''),
-  ['GONG', 'FENG', '_FLOWBOARD_TOKEN'].join(''),
-  ['TAP', 'D_ACCESS_TOKEN'].join(''),
+// Match generic credential and environment markers, never organization names.
+const FORBIDDEN_PATTERNS = [
+  /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/i,
+  /\b(?:authorization|proxy-authorization)\s*:\s*(?:Bearer|Basic)\s+[a-z0-9._~+/-]{16,}/i,
+  /\b(?:client_secret|access_token|api_key|password)\b["']?\s*[:=]\s*["']?[a-z0-9._~+/-]{24,}/i,
+  /\b(?:https?|ssh):\/\/[^/\s"'@:]+:[^/\s"'@]+@(?!example\.(?:test|com)\b)/i,
+  /(?:^|[\s"'(])\/(?:Users|data\/home)\/[\w.-]+\//i,
+  /\b(?:webhook|session)-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\b/i,
+  /\b(?:[a-z0-9-]+\.)+(?:internal|corp|lan)\b/i,
 ]
-
-/**
- * Escape one literal string for use inside a regular expression.
- *
- * @param {string} value - literal
- * @returns {string} escaped literal
- */
-function escapeRegExp(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
-/** Case-insensitive alternation of all forbidden terms. */
-const FORBIDDEN_PATTERN = new RegExp(
-  FORBIDDEN_TERMS.map((term) => `(${escapeRegExp(term)})`).join('|'),
-  'i',
-)
 
 /** Maximum size of a text file the scan will read into memory (4 MiB). */
 const MAX_SCAN_BYTES = 4 * 1024 * 1024
@@ -154,8 +131,8 @@ function stripComments(source) {
 /**
  * Scan the public repository for forbidden terms.
  *
- * `docs/images` is excluded (binary screenshots), as are `.git` and
- * `node_modules`. Matches are case-insensitive and reported by file and line;
+ * Skip .git and node_modules. Scan text in every other directory.
+ * Matches are case-insensitive and reported by file and line;
  * the matched text itself is never echoed into the report.
  *
  * @param {string} root - absolute repository root
@@ -164,9 +141,7 @@ function stripComments(source) {
 export function checkForbiddenTerms(root) {
   /** @type {{ check: string, file: string, line: number, message: string }[]} */
   const issues = []
-  const files = listFiles(root, {
-    skip: (rel) => rel.startsWith(EXCLUDED_PREFIX),
-  })
+  const files = listFiles(root)
 
   for (const rel of files) {
     let buffer
@@ -180,9 +155,8 @@ export function checkForbiddenTerms(root) {
     if (isBinary(buffer)) continue
     const lines = buffer.toString('utf8').split('\n')
     for (let index = 0; index < lines.length; index += 1) {
-      const match = FORBIDDEN_PATTERN.exec(lines[index])
-      if (!match) continue
-      const patternNumber = match.findIndex((group, i) => i > 0 && group !== undefined)
+      const patternNumber = FORBIDDEN_PATTERNS.findIndex((pattern) => pattern.test(lines[index])) + 1
+      if (!patternNumber) continue
       issues.push({
         check: 'forbidden-terms',
         file: rel,

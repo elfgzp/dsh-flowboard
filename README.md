@@ -2,7 +2,7 @@
 
 Event-driven workflow board for DeepSeek Harness (DSH) · 事件驱动的工作流调度面板
 
-> 一次事件 = 一个 DSH 原生会话 + 确定性工作流 + 结构化回执。
+> 每个事件按规则触发流程。每一步由 DSH 原生会话执行，结构化回执决定下一步。
 > 左侧栏独立入口管理「检测来源 / 固定工作流 / 运行中 / 事件」，实际执行全部落在 DSH 原生会话列表中。
 
 ```
@@ -18,7 +18,7 @@ DetectionSource → 去重 / Subject 压缩 → FlowSpec 确定性状态机
 > **前置条件**：profile 还必须已挂 `@deepseek-ai/dsh-web-app`（或等价提供 `webServer` /
 > `connection` / `authentication` / `agentPresets` / `workspaceRegistry` 的 bundle 组合）；
 > 干净 profile 只写 `@deepseek-ai/dsh-base` 会 `did not activate` 且端口 `000`。
-> 完整 `package.json` 示例见 [使用说明 · 安装](docs/USER-GUIDE.md#1-安装)。
+> 基础 profile 配置示例见 [使用说明 · 安装](docs/USER-GUIDE.md#1-安装)。
 
 ```sh
 # ① 安装本插件（自带 cordis.patch.yml，自动插入 flowboard 行）
@@ -166,13 +166,15 @@ curl -X POST http://127.0.0.1:<port>/flowboard/ingest \
 - [ADR 0005](docs/adr/0005-detection-sources.md) — 检测来源的抽象与两个通用来源
 - [ADR 0006](docs/adr/0006-retry-semantics.md) — 重试的语义
 - [ADR 0007](docs/adr/0007-source-kind-registry.md) — 来源类型注册表与公开 SDK
-- [ADR 0008](docs/adr/0008-workflow-engine-veto.md) — 为什么否决把 DSH 自带 `workflowEngine` 融入插件（含 [spike 实测](docs/spike-workflow-engine.md)）
+- [ADR 0008](docs/adr/0008-workflow-engine-veto.md) — 为什么否决把 DSH 自带 `workflowEngine` 融入插件（含 [验证方法](docs/spike-workflow-engine.md)）
 - [ADR 0009](docs/adr/0009-user-authored-flows.md) — 用户自建完整流程的第三条通道与封闭字段集校验
 - [ADR 0010](docs/adr/0010-conversational-config-surface.md) — 对话式配置面：一个工具，而不是一套新端点
+- [ADR 0011](docs/adr/0011-receipt-attachments.md) — 回执的附件路径与约束
+- [ADR 0012](docs/adr/0012-intake-chain.md) — 通用验收流程示例
 - [flowboard-config 技能](skills/flowboard-config/SKILL.md) — 用对话接入来源、定制与新建工作流
 - [CONTEXT.md](docs/CONTEXT.md) — 术语表
-- [使用说明](docs/USER-GUIDE.md) — 安装前置、面板截图导览、工作流选择与覆盖热重载、故障对照
-- [技术札记](docs/TECH-NOTES.md) — 在真实宿主上实测出的契约与可复制命令
+- [使用说明](docs/USER-GUIDE.md) — 安装前置、面板操作、工作流选择与覆盖热重载、故障对照
+- [技术札记](docs/TECH-NOTES.md) — 来源扩展、回执关联和发布前检查
 
 步骤提示词尾部会带 `flowboard-run: <token>`，智能体通过 `flowboard_report` 工具提交
 `{verdict, failure_kind, summary, failed_cases, ref}`。结论**只认结构化回执**，
@@ -192,11 +194,13 @@ curl -X POST http://127.0.0.1:<port>/flowboard/ingest \
 | 新建来源报**「必须只引用环境变量」**，来源被禁用 | 凭据形状的字段（`token` / `secret` / `password` / `apiKey` / `authorization`）里写了字面量 | 改成 `tokenEnv: "NAME"` 或 `tokenHeader: { "name": "…", "env": "NAME" }`，只写变量名 |
 | `http-poll` 源**一直 401**，面板显示 `http_status` | 凭据的环境变量没设、设了空值，或它不在请求头里 | 检查变量是否已导出；需要自定义头就写 `tokenHeader: { "name": "x-…-token", "env": "NAME" }`；注意请求只发到 `url` 的精确 origin |
 | `fs-watch` 源**不触发**，面板显示 `degraded` 或一直没事件 | 目录不存在或被拒绝（`/` 与家目录根需 `allowBroadWatch: true`）、filter 没匹配上、或改动都落在同一个防抖窗口里被合并了 | 面板「测试」按钮只读探针会报出原因；确认 `watch` 指向存在的绝对路径、`filter` 用的是 `**/*.md` 这类 glob；`debounceMs` / `maxWaitMs` 决定一次改动多久后才算一个事件 |
-| 同一处定义校验失败，对话工具回报 `flowboard/invalid-definition`，面板却显示 `400 invalid_request` | 两侧共用同一批 store / validator，message 由同一个 adapter 产生且一致；错误码前缀分属工具信封与 HTTP 状态信封，本轮**未做 API 层统一** | 按映射对照：对话侧 `flowboard/invalid-definition` ↔ 面板 `400 invalid_request`，**message 一致**，以 message 与 `path` 定位字段；详见 [使用说明 · 错误码映射](docs/USER-GUIDE.md#83-两条失败路径截图-13--14) 与 [config-tool 错误码表](skills/flowboard-config/references/config-tool.md)。统一错误码延后 P9 |
+| 同一处定义校验失败，对话工具回报 `flowboard/invalid-definition`，面板却显示 `400 invalid_request` | 两侧共用同一批 store / validator，message 由同一个 adapter 产生且一致；错误码前缀分属工具信封与 HTTP 状态信封，本轮**未做 API 层统一** | 按映射对照：对话侧 `flowboard/invalid-definition` ↔ 面板 `400 invalid_request`，**message 一致**，以 message 与 `path` 定位字段；详见 [使用说明 · 错误码映射](docs/USER-GUIDE.md#6-故障排查) 与 [config-tool 错误码表](skills/flowboard-config/references/config-tool.md)。 |
 
-## 零内网声明
+## 扩展来源
 
-本核心插件**不含任何公司内网系统对接**，不包含内网域名、凭据或私有业务契约。
+[设备派工和复核](docs/dispatch.md) 说明目标匹配、定时轮询、只读事件和本轮回执查询。
+
+核心提供通用的事件和回执接口。组织专用的配置和接入逻辑由适配器单独维护。
 如需接入特定平台事件，请以独立适配器插件的形式注入 `flowboardSources` 并注册自己的 kind，
 使用 `dsh-flowboard/sdk` 的公开契约；不要修改核心包。
 

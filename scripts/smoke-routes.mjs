@@ -286,7 +286,7 @@ async function main() {
       method: 'POST',
       url: INGEST_PATH,
       headers: { host: `${HOST}:${PORT}`, 'x-flowboard-token': INGEST_TOKEN },
-      socket: { remoteAddress: '10.1.2.3', destroyed: false },
+      socket: { remoteAddress: '192.0.2.1', destroyed: false },
     })
     void ingressRoute.handler(request, response).then(() => {
       resolve({ status: response.status, body: response.body })
