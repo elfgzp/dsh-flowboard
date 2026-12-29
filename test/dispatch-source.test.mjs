@@ -66,3 +66,13 @@ test('bind the current step and round, never infer success from a session alone'
   assert.equal(reviewProgress(data,flow,'check').sessionId,'reported')
   assert.equal(reviewProgress(data,flow,'other').receipt,undefined)
 })
+test('explicit labels support Han characters without matching partial names',()=>{
+  const labels={a:'测试机-2',b:'工位A',c:'build-3'}
+  assert.equal(resolveTarget('请核对[测试机-2]的状态',labels),'a')
+  assert.equal(resolveTarget('【工位a】 复查 [工位A]',labels),'b')
+  for(const title of ['【测试机-20】','【测试机-2】 [工位A]','[测试机-2] build-3','在测试机-2上运行','【旧测试机-2】','[测试机-2】'])
+    assert.equal(resolveTarget(title,labels),null)
+  assert.equal(resolveTarget('[测试机-2]',{...labels,dup:'测试机-2'}),null)
+  assert.equal(resolveTarget('[工位A]',{...labels,d:'A'}),'b')
+  assert.equal(resolveTarget('【工位A】 A',{...labels,d:'a'}),null)
+})

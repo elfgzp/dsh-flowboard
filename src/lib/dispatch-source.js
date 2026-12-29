@@ -11,7 +11,14 @@ const fields = ['id','kind','enabled','label','intervalMs']
 /** Return one registered id, or null. A label is a routing hint only. */
 export function resolveTarget(description, labels) {
   if (typeof description !== 'string' || !record(labels)) return null
-  const tokens = new Set(description.toLowerCase().match(/[a-z0-9_-]+/g))
+  // Only bracketed names opt in to Han text. Keep each name whole so
+  // that e.g. [工位A] cannot also select a worker called A.
+  const tokens = new Set()
+  const rest = description.toLowerCase().replace(
+    /\[([a-z0-9一-鿿_-]+)\]|【([a-z0-9一-鿿_-]+)】/g,
+    (_, square, wide) => { tokens.add(square ?? wide); return ' ' },
+  )
+  for (const token of rest.match(/[a-z0-9_-]+/g) ?? []) tokens.add(token)
   const ids = Object.keys(labels).filter(id => text(labels[id]) && tokens.has(labels[id].toLowerCase()))
   return ids.length === 1 ? ids[0] : null
 }
