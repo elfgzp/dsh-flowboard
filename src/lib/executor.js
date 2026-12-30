@@ -1402,6 +1402,36 @@ export function createExecutor(deps = {}) {
     await receiptChain
   }
 
+  // The ledger serializes writes, so any preflight read may be stale by the
+  // time the write runs. Only the winner can issue an audit or a delivery.
+  async function claimWait({token, flowId, step, round, sessionId, cause, ts, startedAt, timeoutMs}) {
+    let changed = false
+    await store.update(state => {
+      const run = state.pendingRuns?.[token]
+      const record = state.flows?.[flowId]
+      if (!isPlainObject(run) || !isPlainObject(record) || record.status !== 'running' ||
+          run.flowId !== flowId || (readString(run.sessionId) ?? null) !== sessionId ||
+          (readString(run.step) ?? null) !== step || (run.round ?? record.round ?? null) !== round ||
+          (record.currentStep != null && record.currentStep !== step) ||
+          (record.round != null && record.round !== round) || run.failed === true ||
+          run.superseded === true || run.timedOut === true || run.receipt !== undefined ||
+          state.receipts?.[token] !== undefined) return
+      if (cause === 'timeout') {
+        if (run.startedAt !== startedAt || run.timeoutMs !== timeoutMs || ts - startedAt < timeoutMs) return
+        run.timedOut = true
+        run.errorCause = cause
+      } else {
+        run.receipt = { errorCause: cause }
+      }
+      record.status = 'waiting_human'
+      record.errorCause = cause
+      record.updatedAt = ts
+      record.waitingSince = ts
+      changed = true
+    })
+    return changed
+  }
+
   /**
    * Move every run that overran its step timeout to `waiting_human`.
    *
@@ -1435,20 +1465,10 @@ export function createExecutor(deps = {}) {
       if (flow === undefined) continue
       if (flow.status !== 'running') continue
 
-      await store.update((state) => {
-        const run = isPlainObject(state.pendingRuns) ? state.pendingRuns[token] : undefined
-        if (isPlainObject(run)) {
-          run.timedOut = true
-          run.errorCause = 'timeout'
-        }
-        const record = isPlainObject(state.flows) ? state.flows[flowId] : undefined
-        if (isPlainObject(record)) {
-          record.status = 'waiting_human'
-          record.errorCause = 'timeout'
-          record.updatedAt = ts
-          record.waitingSince = ts
-        }
-      })
+      if (!await claimWait({
+        token, flowId, step, round: entry.round ?? flow.round ?? null,
+        sessionId: readString(entry.sessionId) ?? null, cause: 'timeout', ts, startedAt, timeoutMs,
+      })) continue
 
       await auditRecord(
         { event: 'flow.waiting_human' },
@@ -1910,17 +1930,10 @@ export function createExecutor(deps = {}) {
       if (flow === undefined || flow.status !== 'running') continue
       const step = readString(entry.step) ?? null
       const round = typeof entry.round === 'number' ? entry.round : (flow.round ?? null)
-      await store.update((state) => {
-        const run = isPlainObject(state.pendingRuns) ? state.pendingRuns[token] : undefined
-        if (isPlainObject(run)) run.receipt = { errorCause: 'report_missing' }
-        const record = isPlainObject(state.flows) ? state.flows[flowId] : undefined
-        if (isPlainObject(record)) {
-          record.status = 'waiting_human'
-          record.errorCause = 'report_missing'
-          record.updatedAt = now()
-          record.waitingSince = now()
-        }
-      })
+      if (!await claimWait({
+        token, flowId, step, round, sessionId: owner, cause: 'report_missing', ts: now(),
+      })) continue
+
       await auditRecord(
         { event: 'flow.waiting_human' },
         {

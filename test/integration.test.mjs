@@ -309,3 +309,63 @@ test('an event without a model dispatches no model', async () => {
   assert.equal(runtime.deliveries.length, 1)
   assert.equal(runtime.deliveries[0].event.model, undefined)
 })
+
+async function activeStep() {
+  const fixture = createFixture()
+  const { executor } = fixture
+  const { runToken: token, flowId } = await executor.handleEvent(makeEvent())
+  const owner = 'fixture-worker'
+  await executor.bindFromTitle(buildSessionTitle('T-1', 'review', token), owner)
+  return { ...fixture, owner, token, flowId }
+}
+
+test('concurrent terminal callbacks publish a single missing-report transition', async () => {
+  const { executor, owner, audit, runtime } = await activeStep()
+  const results = await Promise.all(['completed', 'error', 'max-tokens'].map(kind =>
+    executor.detectMissingReceipt(owner, { kind })))
+  assert.equal(results.filter(r => r.ok).length, 1)
+  assert.equal(audit.lines.filter(r => r.event === 'flow.waiting_human').length, 1)
+  assert.equal(runtime.deliveries.length, 1)
+})
+
+test('a receipt already ahead in the write queue wins against completion and timeout', async () => {
+  for (const sweep of [false, true]) {
+    const { store, executor, token, flowId, owner, audit } = await activeStep()
+    await store.update(s => { s.pendingRuns[token].startedAt = NOW - 3600000 })
+    const filed = store.update(s => { s.pendingRuns[token].receipt = { verdict:'passed' } })
+    const result = sweep ? await executor.checkTimeouts() :
+      await executor.detectMissingReceipt(owner, {kind:'completed'})
+    await filed
+    assert.equal(store.state.pendingRuns[token].receipt.verdict, 'passed')
+    assert.equal(store.state.flows[flowId].status, 'running')
+    assert.equal(audit.lines.filter(r => r.event === 'flow.waiting_human').length, 0)
+    assert.equal(sweep ? result.timedOut.length : Number(result.ok), 0)
+  }
+})
+
+test('late terminal events cannot affect a replaced session, round, step, or stopped flow', async () => {
+  for (const change of [
+    (r) => { r.sessionId = 'new-session' },
+    (r) => { r.superseded = true },
+    (r, f) => { f.round++ },
+    (r, f) => { f.currentStep = 'fix' },
+    (r, f) => { f.status = 'abandoned' },
+  ]) {
+    const { store, executor, token, flowId, owner } = await activeStep()
+    const updated = store.update(s => change(s.pendingRuns[token], s.flows[flowId]))
+    const result = await executor.detectMissingReceipt(owner, {kind:'completed'})
+    await updated
+    assert.equal(result.ok, false)
+    assert.equal(store.state.pendingRuns[token].receipt, undefined)
+  }
+})
+
+test('timeout and completion compete for one wait transition', async () => {
+  const { store, executor, token, owner, audit } = await activeStep()
+  await store.update(s => { s.pendingRuns[token].startedAt = NOW - 3600000 })
+  const [timedOut, missing] = await Promise.all([
+    executor.checkTimeouts(), executor.detectMissingReceipt(owner,{kind:'completed'}),
+  ])
+  assert.equal(timedOut.timedOut.length + Number(missing.ok), 1)
+  assert.equal(audit.lines.filter(r=>r.event==='flow.waiting_human').length, 1)
+})
