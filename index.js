@@ -58,7 +58,7 @@ import { createDefaultSourceRegistry } from './src/lib/sources.js'
 import { createSourcesConfigStore } from './src/lib/sources-config.js'
 import { sourceKindRegistry } from './src/lib/source-kinds.js'
 import * as sdk from './src/lib/sdk.js'
-import { openStore } from './src/lib/store.js'
+import { openObservedStore } from './src/lib/state-summary.js'
 
 /** Cordis function-plugin name. */
 export const name = 'dsh-flowboard'
@@ -279,12 +279,20 @@ export function apply(ctx, config) {
   const resolved = resolveConfig(config, process.env)
   const logger = makeLogger(ctx)
 
-  // ①b The public source-kind registry. Core registers only its own kinds;
+  // ② The durable ledger and its read-only state projection.
+  const paths = flowboardPaths(ctx)
+  const observer = openObservedStore(paths)
+  const { store } = observer
+  ctx.effect(() => observer.dispose, 'flowboard: state subscriptions')
+
+  // ②b The public source-kind registry. Core registers only its own kinds;
   //     third-party bundles inject `flowboardSources` and register theirs.
   //     Registering a kind re-reads the sources file so definitions that
   //     were disabled while the kind was missing come back to life.
   const sourceKindsService = {
     sdk,
+    getStateSummary: observer.getStateSummary,
+    subscribeState: observer.subscribeState,
     /**
      * Resolve a named credential on behalf of a third-party adapter.
      *
@@ -323,12 +331,7 @@ export function apply(ctx, config) {
     return () => {}
   }, 'flowboard: source kinds')
 
-  // ② The locations the plugin owns. Everything the plugin writes lives
-  // under the Harness home; nothing else is touched.
-  const paths = flowboardPaths(ctx)
-
-  // ③ The durable ledger and the audit trail.
-  const store = openStore(paths)
+  // ③ The audit trail shares the ledger's Harness home.
   const audit = openAudit(paths.auditFile, { ctx })
 
   // ④ The flow definitions. A definition that fails to load disables only

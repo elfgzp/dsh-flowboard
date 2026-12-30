@@ -325,7 +325,7 @@ export function newRunToken() {
  * ```
  *
  * @param {{ stateFile: string } | string} paths - the resolved paths, or the ledger file path
- * @param {{ indent?: number }} [options] - formatting options for the stored JSON
+ * @param {{ indent?: number, prepareCommit?: (flows: object) => Function | undefined }} [options] - formatting and internal projection hook
  * @returns {{
  *   state: Record<string, unknown>,
  *   stateFile: string,
@@ -359,7 +359,20 @@ export function openStore(paths, options = {}) {
    */
   const persist = async () => {
     const payload = `${JSON.stringify(state, null, indent)}\n`
+    // Capture immutable fields before yielding to the filesystem. A failed
+    // rename must leave the published projection at the last committed state.
+    let publish
+    try {
+      publish = options.prepareCommit?.(state.flows)
+    } catch {
+      // An optional projection must never veto a write.
+    }
     await atomicWrite(stateFile, payload)
+    try {
+      publish?.()
+    } catch {
+      // A committed write cannot be reported as a failure to its caller.
+    }
   }
 
   /**

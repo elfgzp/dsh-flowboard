@@ -159,6 +159,7 @@ curl -X POST http://127.0.0.1:<port>/flowboard/ingest \
 
 ## 架构与文档
 
+- [只读订阅流程状态](docs/state-summary.md) — 订阅写入成功后的修订通知、读取摘要并在重连后对账
 - [ADR 0001](docs/adr/0001-no-llm-orchestrator.md) — 为什么不设 LLM 编排智能体
 - [ADR 0002](docs/adr/0002-deterministic-flow-spec.md) — 固定工作流的封闭跳转表与失败归因词表
 - [ADR 0003](docs/adr/0003-native-dsh-sessions.md) — 原生会话、结构化回执与令牌绑定
