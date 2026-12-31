@@ -70,6 +70,7 @@
  */
 
 import fs from 'node:fs'
+import { ERROR_CAUSES } from './engine.js'
 import os from 'node:os'
 import pathModule from 'node:path'
 
@@ -546,6 +547,8 @@ export function toWorkflowView(spec, error) {
     steps.push({
       name,
       on_pass: readString(definition.on_pass) ?? null,
+      on_fail: typeof onFail === 'string' ? onFail : isPlainObject(onFail)
+        ? Object.fromEntries(Object.entries(onFail).filter(([,dest])=>typeof dest === 'string')) : null,
       on_failKeys: isPlainObject(onFail) ? Object.keys(onFail) : [],
       max_runs: typeof definition.max_runs === 'number' ? definition.max_runs : null,
       once: typeof definition.once === 'boolean' ? definition.once : null,
@@ -601,6 +604,9 @@ export function toFlowView(record, pendingRuns) {
     attempts: typeof record?.attempts === 'number' && Number.isInteger(record.attempts)
       ? record.attempts
       : null,
+  }
+  if (view.status === 'waiting_human' && ERROR_CAUSES.includes(record.errorCause)) {
+    view.errorCause = record.errorCause
   }
   const sessionId = isPlainObject(pendingRuns)
     ? currentRoundSessionId(record, pendingRuns)

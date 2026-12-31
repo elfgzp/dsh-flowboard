@@ -47,14 +47,14 @@ function init(workflows) {
   addEventListener('DOMContentLoaded', () => {
     ReactDOM.createRoot(document.querySelector('main')).render(React.createElement(Panel, {}))
     const wait = setInterval(() => {
-      const tab = document.querySelectorAll('[role="tab"]')[index]
+      const tab = document.querySelector('[data-tab="' + ['sources','workflows','flows','events'][index] + '"]')
       if (!tab) return
       if (tab.getAttribute('aria-selected') !== 'true') return tab.click()
       if (index === 1) {
         const show = [...document.querySelectorAll('button')].find(b => b.textContent === '展开步骤')
         if (!document.body.innerText.includes('收起步骤') && show) return show.click()
       }
-      if (!document.body.innerText.includes(['sample-docs', '收起步骤', 'demo-session', 'demo-01'][index])) return
+      if (!document.body.innerText.includes(['样例文档', '收起步骤', 'demo-session', 'demo-01'][index])) return
       clearInterval(wait)
       void report('/ready/' + index)
     }, 40)

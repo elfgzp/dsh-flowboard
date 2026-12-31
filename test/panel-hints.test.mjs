@@ -311,7 +311,7 @@ async function renderPanel(options) {
       register: (entry, component) => { if (entry.key === 'flowboard') plugin.panel = component; return () => {} },
     },
     effect: (fn) => { fn() },
-    get: () => undefined,
+    get: key => key === 'uiWorkspace' ? settings.workspace : undefined,
   }
   plugin.apply(ctx)
 
@@ -330,9 +330,9 @@ async function renderPanel(options) {
       else if (pathname.endsWith('/trigger')) settings.submissions?.push(init)
       else if (pathname.endsWith('/source-kinds')) data = []
       else if (pathname.endsWith('/workflows')) data = []
-      else if (pathname.endsWith('/flows')) data = []
+      else if (pathname.endsWith('/flows')) data = settings.flows ?? []
       else if (pathname.endsWith('/deliveries')) data = []
-      else if (pathname.endsWith('/events')) data = []
+      else if (pathname.endsWith('/events')) data = settings.events ?? []
       else if (pathname.endsWith('/test')) data = probe
       return { status: 200, json: async () => ({ ok: true, data }) }
     },
@@ -347,7 +347,12 @@ async function renderPanel(options) {
     // The first render runs the effects (which start the poll). Wait for the
     // mocked API's promise chain so setSources/setPollCount have applied,
     // then render again to read the state those effects produced.
-    react.render(plugin.panel, { t })
+    tree = react.render(plugin.panel, { t })
+    if (!settings.flows) {
+      const sourceTab = findAll(tree, n => n.props?.role === 'tab' && texts(n).includes(dict['tab.sources']))[0]
+      sourceTab.props.onClick()
+      tree = react.render(plugin.panel, { t })
+    }
     for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve))
     tree = react.render(plugin.panel, { t })
   } catch (error) {
@@ -641,4 +646,34 @@ test('manual permission choice previews the actual preset, is unchecked by defau
   await send()
   assert.equal(JSON.parse(submissions[1].body).hostPermission,undefined)
   assert.equal(submissions[1].headers['x-flowboard-owner-permission'],undefined)
+})
+
+test('runs open newest first, keep failed completions distinct, and focus the correct session', async t => {
+  const opened = []
+  const flows = [
+    {id:'a',subject:{id:'Earlier'},status:'waiting_human',round:1,updatedAt:1,errorCause:'timeout'},
+    {id:'b',subject:{id:'Finished'},status:'done',round:1,updatedAt:2,currentStep:'check',steps:{check:{lastVerdict:'failed'}}},
+    {id:'c',subject:{id:'Current'},status:'running',sessionId:'bound',round:2,updatedAt:3},
+  ]
+  const view = await renderPanel({flows,workspace:{openSession:id => opened.push(id)}})
+  t.after(() => disposePanel(view))
+  const draw = () => view.react.render(view.plugin.panel,{t:view.t})
+  const rows = () => findAll(draw(), n => n.props?.['data-run'])
+  assert.deepEqual(rows().map(r=>r.props['data-run']),['c','b','a'])
+  assert.ok(texts(rows()[1]).includes('未通过'))
+  findAll(draw(),n=>n.props?.id==='flowboard-flow-open-c')[0].props.onClick()
+  assert.deepEqual(opened,['bound'])
+  findAll(draw(),n=>n.props?.['data-scope']==='waiting_human')[0].props.onClick()
+  assert.deepEqual(rows().map(r=>r.props['data-run']),['a'])
+  assert.ok(texts(draw()).includes('等待超时'))
+  assert.equal(findAll(draw(),n=>n.props?.id==='flowboard-flow-open-a')[0].props.disabled,true)
+  assert.equal(findAll(draw(),n=>n.props?.id==='flowboard-flow-retry-a').length,1)
+})
+
+test('a failed historical step alone cannot label the current step as failed',async t=>{
+  const view = await renderPanel({flows:[{id:'d',status:'done',currentStep:'review',steps:{fix:{lastVerdict:'failed'},review:{lastVerdict:'passed'}}}]})
+  t.after(()=>disposePanel(view))
+  const row=findAll(view.tree,n=>n.props?.['data-run']==='d')[0]
+  assert.ok(texts(row).includes('已通过'))
+  assert.ok(!texts(row).includes('未通过'))
 })

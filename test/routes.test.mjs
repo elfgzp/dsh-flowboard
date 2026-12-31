@@ -516,6 +516,7 @@ test('GET /workflows renders the loaded flow specs', async () => {
   const review = workflow.steps.find((step) => step.name === 'review')
   assert.equal(review.on_pass, 'fix')
   assert.deepEqual(review.on_failKeys, ['product', 'test'])
+  assert.deepEqual(review.on_fail, { product:'fix', test:'done' })
   assert.equal(review.max_runs, 2)
   assert.equal(review.once, false)
   assert.equal(review.timeout, '30m')
@@ -524,6 +525,7 @@ test('GET /workflows renders the loaded flow specs', async () => {
 
   const fix = workflow.steps.find((step) => step.name === 'fix')
   assert.deepEqual(fix.on_failKeys, [])
+  assert.equal(fix.on_fail, 'done')
 })
 
 test('GET /workflows never carries the prompt of a step', async () => {
@@ -2524,4 +2526,11 @@ test('a manual trigger without an owner is capped even if a custom step asks for
   const body = {subjectKind:'issue',subjectId:'one',prompt:'check',title:'review',workspacePath:'/tmp/demo'}
   assert.equal((await call(api,fakeRequest('POST',API_PREFIX+'/trigger',{body}))).status,200)
   assert.equal(executor.events[0].permissionPreset,'read-only')
+})
+
+test('a waiting run can name a known current cause without exposing arbitrary error text',()=>{
+  const show=(status,errorCause)=>toFlowView({id:'f',status,errorCause}).errorCause
+  assert.equal(show('waiting_human','timeout'),'timeout')
+  assert.equal(show('waiting_human','unexpected detail'),undefined)
+  assert.equal(show('running','timeout'),undefined)
 })

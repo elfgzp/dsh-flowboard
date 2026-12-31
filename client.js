@@ -30,7 +30,7 @@
  *     source of truth for both, so they cannot drift apart.
  *
  *  4. Styling uses host theme tokens only (`--dsw-alias-*`), so the panel
- *     follows the light and dark themes without a stylesheet of its own.
+ *     follows light and dark themes. Panel rules are locally scoped.
  *
  *  5. No iframe, no SSE, no WebSocket. The panel polls every three seconds,
  *     and only while it is mounted — that is, while the panel is the open
@@ -98,7 +98,7 @@ window.__ModuleLoader__.load({
      * The tab ids, in the order the tab bar shows them.
      * @type {string[]}
      */
-    const TABS = ['sources', 'workflows', 'flows', 'events']
+    const TABS = ['flows', 'workflows', 'sources', 'events']
 
     /**
      * The host context of this plugin.
@@ -128,7 +128,7 @@ window.__ModuleLoader__.load({
         intro: '一次事件 = 一个 DSH 原生会话。',
         'tab.sources': '来源',
         'tab.workflows': '工作流',
-        'tab.flows': '运行中',
+        'tab.flows': "运行记录",
         'tab.events': '事件',
         loading: '加载中…',
         empty: '暂无数据',
@@ -276,8 +276,8 @@ window.__ModuleLoader__.load({
         'flow.opened': '已打开会话',
         'flow.eventsOnly': '只看该流程的事件',
         'flow.status.running': '运行中',
-        'flow.status.waiting_human': '等待人工',
-        'flow.status.done': '已完成',
+        'flow.status.waiting_human': "待处理",
+        'flow.status.done': "已结束",
         'flow.status.abandoned': '已放弃',
         'flow.status.other': '未知状态',
         'flow.retry': '重试',
@@ -338,6 +338,52 @@ window.__ModuleLoader__.load({
         'events.event.flow.retried.detail': '该步骤在第 {round} 轮重新执行。',
         'events.event.source.error.detail': '该来源失败并进入降级状态。',
         'events.source': '来源',
+        'ui.wf.path': "通过路径",
+        'ui.wf.use': "填写触发参数",
+        'ui.wf.end': "结束",
+        'ui.wf.back': "返回 {name}",
+        'ui.wf.other': "其他步骤",
+        'ui.wf.categories': "失败类型",
+        'ui.wf.retry': "重试目标",
+        'ui.wf.attempts': "尝试次数",
+        'ui.sources.title': "事件来源",
+        'ui.sources.count': "已启用 {active} / {count}",
+        'ui.sources.details': "来源详情",
+        'ui.sources.events': "{count} 个事件",
+        'ui.sources.attention': "需检查",
+        'ui.sources.webhook': "本地 Webhook",
+        'ui.sources.fold': "收起",
+        'ui.sources.viewRun': "查看本次运行",
+        'ui.sources.unavailable': "暂未找到所选工作流，请等待列表更新或重新选择。",
+        'flow.status.failed': "未通过",
+        'flow.status.passed': "已通过",
+        'ui.status': "按运行状态筛选",
+        'ui.all': "全部",
+        'ui.running': "运行中",
+        'ui.waiting_human': "待处理",
+        'ui.ended': "已结束",
+        'ui.round': "第 {round} 轮",
+        'ui.search': "搜索主体、工作流或编号",
+        'ui.latest': "最近更新优先",
+        'ui.recent': "最近运行",
+        'ui.details': "运行详情",
+        'ui.noMatches': "没有匹配的运行记录",
+        'ui.noRuns': "暂无运行记录",
+        'ui.timeline': "事件轨迹",
+        'ui.steps': "执行步骤",
+        'ui.runs': "{count} 次",
+        'ui.retryHelp': "重新执行当前步骤",
+        'ui.cause.timeout': "等待超时",
+        'ui.cause.report_invalid': "回执无效",
+        'ui.cause.report_missing': "缺少回执",
+        'ui.cause.source_error': "来源异常",
+        'ui.cause.runner': "执行异常",
+        'ui.cause.max_runs_exhausted': "已达执行上限",
+        'ui.cause.canceled': "已取消",
+        'ui.advice.report_missing': "会话没有返回有效回执。先查看最后一轮输出，确认模型可用，再决定是否重新执行。",
+        'ui.advice.timeout': "先打开会话确认执行已经停止，避免重试时重复操作。",
+        'ui.advice.report_invalid': "请对照事件轨迹核对回执字段和测试结果，再决定是否重试。",
+        'ui.advice.other': "请先检查会话和事件轨迹。重试会再次执行当前步骤。",
       },
       en: {
         label: 'Flowboard',
@@ -345,7 +391,7 @@ window.__ModuleLoader__.load({
         intro: 'One event becomes one native DSH session.',
         'tab.sources': 'Sources',
         'tab.workflows': 'Workflows',
-        'tab.flows': 'Running',
+        'tab.flows': "Runs",
         'tab.events': 'Events',
         loading: 'Loading…',
         empty: 'Nothing here yet',
@@ -493,8 +539,8 @@ window.__ModuleLoader__.load({
         'flow.opened': 'The session was opened',
         'flow.eventsOnly': "Show this flow's events",
         'flow.status.running': 'Running',
-        'flow.status.waiting_human': 'Waiting for a human',
-        'flow.status.done': 'Done',
+        'flow.status.waiting_human': "Needs attention",
+        'flow.status.done': "Ended",
         'flow.status.abandoned': 'Abandoned',
         'flow.status.other': 'Unknown status',
         'flow.retry': 'Retry',
@@ -555,59 +601,328 @@ window.__ModuleLoader__.load({
         'events.event.flow.retried.detail': 'The step runs again in round {round}.',
         'events.event.source.error.detail': 'The source failed and was degraded.',
         'events.source': 'Source',
+        'ui.wf.path': "Pass path",
+        'ui.wf.use': "Set up trigger",
+        'ui.wf.end': "End",
+        'ui.wf.back': "Back to {name}",
+        'ui.wf.other': "Other steps",
+        'ui.wf.categories': "Failure types",
+        'ui.wf.retry': "Retry target",
+        'ui.wf.attempts': "Attempts",
+        'ui.sources.title': "Event sources",
+        'ui.sources.count': "{active} of {count} enabled",
+        'ui.sources.details': "Source details",
+        'ui.sources.events': "Events · {count}",
+        'ui.sources.attention': "Needs attention",
+        'ui.sources.webhook': "Local webhook",
+        'ui.sources.fold': "Collapse",
+        'ui.sources.viewRun': "View this run",
+        'ui.sources.unavailable': "This workflow is unavailable. Wait for the list to refresh or choose another workflow.",
+        'flow.status.failed': "Failed",
+        'flow.status.passed': "Passed",
+        'ui.status': "Filter by status",
+        'ui.all': "All",
+        'ui.running': "Running",
+        'ui.waiting_human': "Waiting",
+        'ui.ended': "Ended",
+        'ui.round': "Round {round}",
+        'ui.search': "Search runs, workflows or IDs",
+        'ui.latest': "Latest first",
+        'ui.recent': "Recent runs",
+        'ui.details': "Run details",
+        'ui.noMatches': "No matching runs",
+        'ui.noRuns': "No runs yet",
+        'ui.timeline': "Timeline",
+        'ui.steps': "Steps",
+        'ui.runs': "{count} runs",
+        'ui.retryHelp': "Run this step again",
+        'ui.cause.timeout': "Timed out",
+        'ui.cause.report_invalid': "Invalid report",
+        'ui.cause.report_missing': "Missing report",
+        'ui.cause.source_error': "Source error",
+        'ui.cause.runner': "Runner error",
+        'ui.cause.max_runs_exhausted': "Run limit reached",
+        'ui.cause.canceled': "Canceled",
+        'ui.advice.report_missing': "Check the last response and model availability before retrying this step.",
+        'ui.advice.timeout': "Open the session and confirm that execution stopped before retrying.",
+        'ui.advice.report_invalid': "Check receipt fields and test results in the timeline before retrying.",
+        'ui.advice.other': "Review the session and timeline first. Retrying runs this step again.",
       },
     }
 
-    /* ------------------------------------------------------------------ *
-     * Style fragments
-     *
-     * Only host theme tokens are used, so the panel follows the light and
-     * dark themes. No stylesheet is registered: the panel is inline styles
-     * on a handful of elements.
-     * ------------------------------------------------------------------ */
+    // Render the stylesheet with the panel. Container queries track the
+    // actual column width as the user resizes the host's sidebar.
+    const PANEL_CSS = `
+.fb-panel {
+  --fb-ink:var(--dsw-alias-label-primary,CanvasText);
+  --fb-muted:var(--dsw-alias-label-secondary,GrayText);
+  --fb-surface:var(--dsw-alias-bg-layer-1,Canvas);
+  --fb-line:color-mix(in srgb,var(--fb-ink) 13%,var(--fb-surface));
+  --fb-soft:color-mix(in srgb,var(--fb-ink) 4%,var(--fb-surface));
+  --fb-accent:color-mix(in oklab,#00a28f 68%,var(--fb-ink));
+  --fb-tint:color-mix(in srgb,var(--fb-accent) 10%,var(--fb-surface));
+  --fb-success:var(--dsw-alias-state-success-primary,var(--fb-accent));
+  --fb-danger:var(--dsw-alias-state-error-primary,#d34950);
+  --fb-warning:var(--dsw-alias-state-warn-primary,#bb781f);
+  container:fb / inline-size;
+  color:var(--fb-ink);background:var(--fb-surface);display:flex;flex-flow:column;
+  height:100%;max-height:100%;min-height:0;min-width:0;width:100%;flex:1;overflow:hidden;
+  font:inherit;font-size:14px;line-height:1.5;text-align:start;
+}
+.fb-panel * {box-sizing:border-box}
+.fb-panel button,.fb-panel input,.fb-panel select,.fb-panel textarea {font:inherit;color:inherit;max-width:100%;accent-color:var(--fb-accent)}
+.fb-panel button {background:none;border:none;padding:0;cursor:pointer;line-height:1.45;transition:background-color .15s,color .15s}
+.fb-panel button:hover:not(:disabled) {box-shadow:inset 0 0 0 100px color-mix(in srgb,var(--fb-ink) 5%,transparent)}
+.fb-panel button:disabled {opacity:.52;cursor:default}
+.fb-panel :focus-visible {outline:2px solid var(--fb-accent);outline-offset:-2px}
+.fb-panel svg {flex-shrink:0}
+.fb-panel code,.fb-panel time {font:12px/1.6 ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
+.fb-panel .fb-frame {width:100%;max-width:1440px;margin:0 auto;min-height:0;display:flex;flex:1;flex-flow:column;padding-inline:clamp(16px,3cqi,42px)}
+.fb-panel .fb-top,.fb-panel .fb-between,.fb-panel .fb-headline,.fb-panel .fb-line,.fb-panel .fb-meta,.fb-panel .fb-tabs,.fb-panel .fb-tab,.fb-panel .fb-pill,.fb-panel .fb-commands,.fb-panel .fb-action,.fb-panel .fb-secondary,.fb-panel .fb-context,.fb-panel .fb-tools,.fb-panel .fb-filters,.fb-panel .fb-search {
+  display:flex;align-items:center;gap:8px;min-width:0
+}
+.fb-panel .fb-between,.fb-panel .fb-top,.fb-panel .fb-tools {justify-content:space-between}
+.fb-panel .fb-top {padding:24px 0 14px}
+.fb-panel .fb-headline {gap:12px}
+.fb-panel .fb-logo {display:grid;place-items:center;height:36px;width:36px;background:var(--fb-tint);border-radius:11px;color:var(--fb-accent)}
+.fb-panel .fb-headline h2 {font:inherit;font-size:21px;font-weight:650;letter-spacing:-.025em;margin:0;color:var(--fb-ink)}
+.fb-panel .fb-action,.fb-panel .fb-secondary {border:1px solid var(--fb-line);padding:8px 13px;border-radius:9px;justify-content:center;font-size:13px;font-weight:550;gap:7px}
+.fb-panel .fb-action {background:#087768;color:#fff;border-color:transparent}
+.fb-panel .fb-action:hover:not(:disabled) {background:#075e54}
+.fb-panel .fb-tabs {gap:26px;border-bottom:1px solid var(--fb-line)}
+.fb-panel .fb-tab {padding:12px 3px;color:var(--fb-muted);font-weight:500;position:relative}
+.fb-panel .fb-tab[aria-selected=true] {color:var(--fb-accent);font-weight:650}
+.fb-panel .fb-tab[aria-selected=true]:after {content:"";position:absolute;inset:auto 0 -1px 0;height:2px;border-radius:2px;background:currentColor}
+.fb-panel .fb-body {flex:1;min-width:0;min-height:0;overflow:auto;padding:20px 0;scrollbar-width:thin;overflow-wrap:anywhere}
+.fb-panel .fb-runs,.fb-panel .fb-events {height:100%;display:flex;flex-direction:column;gap:16px}
+.fb-panel .fb-tools,.fb-panel .fb-commands,.fb-panel .fb-line,.fb-panel .fb-context {flex-wrap:wrap;gap:10px}
+.fb-panel .fb-filters {background:var(--fb-soft);border-radius:10px;gap:2px;padding:3px;flex-wrap:wrap}
+.fb-panel .fb-filters button {display:flex;align-items:center;gap:7px;padding:6px 11px;color:var(--fb-muted);font-size:13px;border-radius:8px;font-weight:500}
+.fb-panel .fb-filters button[aria-pressed=true] {background:var(--fb-surface);color:var(--fb-ink);font-weight:600;box-shadow:0 1px 3px #0001,0 0 0 1px var(--fb-line)}
+.fb-panel .fb-filters button span {font-variant-numeric:tabular-nums;font-size:12px}
+.fb-panel .fb-filters button[data-scope=waiting_human] span {color:var(--fb-warning)}
+.fb-panel .fb-search {border:1px solid var(--fb-line);border-radius:9px;padding:0 12px;width:clamp(230px,28cqi,360px);color:var(--fb-muted);font-size:13px}
+.fb-panel .fb-search:focus-within {border-color:var(--fb-accent)}
+.fb-panel .fb-search input {flex:1;min-width:0;border:none;background:none;outline:none;color:var(--fb-ink);padding:9px 0}
+.fb-panel .fb-layout {flex:1;min-height:0;position:relative;--aside:clamp(330px,37%,465px);--space:20px}
+.fb-panel .fb-stack {height:100%;width:calc(100% - var(--aside) - var(--space));overflow:auto;scrollbar-width:thin}
+.fb-panel .fb-stack>.fb-caption {padding:0 6px 10px}
+.fb-panel .fb-caption {font-size:13px;font-weight:600;color:var(--fb-ink)}
+.fb-panel .fb-row+.fb-row {border-top:1px solid var(--fb-line)}
+.fb-panel .fb-row[data-active=true]+.fb-row,.fb-panel .fb-row[data-active=true] {border-top-color:transparent}
+.fb-panel .fb-run {display:flex;align-items:center;padding:16px 14px;gap:12px;width:100%;text-align:start;border-radius:11px}
+.fb-panel .fb-run[aria-pressed=true] {background:var(--fb-tint);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--fb-accent) 24%,transparent)}
+.fb-panel .fb-description {flex:1;min-width:0;display:grid;gap:6px}
+.fb-panel .fb-description strong {font-weight:600;font-size:14px}
+.fb-panel .fb-description strong,.fb-panel .fb-description .fb-meta span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fb-panel .fb-meta,.fb-panel small,.fb-panel .fb-end time {font-size:12px;gap:6px;font-weight:400;color:var(--fb-muted)}
+.fb-panel .fb-end {display:grid;justify-items:end;gap:4px}
+.fb-panel .fb-end time {font:inherit;font-size:11px;font-variant-numeric:tabular-nums}
+.fb-panel [data-status] {--tone:var(--fb-muted);color:var(--tone)}
+.fb-panel [data-status=passed] {--tone:var(--fb-success)}
+.fb-panel [data-status=waiting_human] {--tone:var(--fb-warning)}
+.fb-panel [data-status=failed] {--tone:var(--fb-danger)}
+.fb-panel [data-status=running] {--tone:color-mix(in oklab,#4889fc 75%,var(--fb-ink))}
+.fb-panel .fb-mark,.fb-panel .fb-pill {background:color-mix(in srgb,var(--tone) 10%,var(--fb-surface))}
+.fb-panel .fb-mark {display:grid;place-items:center;width:36px;height:36px;border-radius:12px;flex:none}
+.fb-panel .fb-pill {display:inline-flex;white-space:nowrap;gap:5px;border-radius:7px;padding:3px 8px;font-size:12px;font-weight:550}
+.fb-panel .fb-detail {position:absolute;inset:0 0 auto auto;width:var(--aside);max-height:100%;overflow:auto;border:1px solid var(--fb-line);border-radius:15px;padding:21px;scrollbar-width:thin}
+.fb-panel .fb-detail h3 {font-size:18px;font-weight:620;line-height:1.42;margin:20px 0 6px;color:var(--fb-ink)}
+.fb-panel .fb-detail .fb-meta,.fb-panel .fb-context .fb-meta {flex-wrap:wrap}
+.fb-panel .fb-commands {margin:18px 0;gap:8px}
+.fb-panel .fb-help {font-size:13px;background:color-mix(in srgb,var(--fb-warning) 8%,var(--fb-surface));padding:14px;border-radius:10px;margin:12px 0 18px}
+.fb-panel .fb-help strong {color:var(--fb-warning)}
+.fb-panel .fb-help p {margin:6px 0 12px;line-height:1.7}
+.fb-panel .fb-help small {display:block;margin-top:8px}
+.fb-panel .fb-steps,.fb-panel .fb-facts {border-top:1px solid var(--fb-line);padding:16px 0;font-size:13px}
+.fb-panel .fb-step {margin-top:12px;display:flex;gap:9px;align-items:center}
+.fb-panel .fb-step span:first-child {display:grid}
+.fb-panel .fb-step span:nth-child(2) {flex:1}
+.fb-panel .fb-facts {display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px 16px;margin:0;padding-bottom:0;font-size:12px}
+.fb-panel .fb-note {margin:0;font-size:13px;padding:9px 12px;border-radius:8px;background:var(--fb-soft)}
+.fb-panel .fb-link {font-weight:500;color:var(--fb-accent);font-size:13px;overflow-wrap:anywhere}
+.fb-panel .fb-empty {display:grid;justify-items:center;gap:10px;color:var(--fb-muted);padding:54px 12px}
+.fb-panel .fb-context {background:var(--fb-soft);padding:16px;border-radius:12px}
+.fb-panel .fb-context>div {flex:1;min-width:min(200px,100%)}
+.fb-panel .fb-track {list-style:none;padding:0 14px;margin:0;overflow:auto;scrollbar-width:thin}
+.fb-panel .fb-track li {display:grid;grid-template-columns:72px 26px minmax(0,1fr);gap:12px;align-items:start}
+.fb-panel .fb-track li>div {padding-bottom:24px}
+.fb-panel .fb-track time {color:var(--fb-muted);padding-top:4px}
+.fb-panel .fb-line {min-height:26px}
+.fb-panel .fb-track .fb-meta {margin-top:4px;flex-wrap:wrap}
+.fb-panel .fb-pin {display:grid;place-items:center;border-radius:50%;height:26px;background:var(--fb-soft);position:relative}
+.fb-panel .fb-track li:not(:last-child) .fb-pin:after {content:"";width:1px;background:var(--fb-line);position:absolute;top:100%;height:28px}
+@container fb (max-width:780px) {
+  .fb-panel .fb-runs {height:auto}
+  .fb-panel .fb-row[data-fold=true] .fb-detail {display:none}
+  .fb-panel .fb-row {overflow-anchor:none}
+  .fb-panel .fb-stack,.fb-panel .fb-detail {height:auto;width:auto;max-height:none;overflow:visible;position:static}
+  .fb-panel .fb-detail {margin:6px 0 16px;padding:16px}
+  .fb-panel .fb-tools .fb-search {width:100%}
+  .fb-panel .fb-tools .fb-filters {width:100%;justify-content:space-between}
+  .fb-panel .fb-tabs {gap:12px}
+  .fb-panel .fb-tab {font-size:13px;justify-content:center}
+  .fb-panel .fb-top {padding:16px 0 10px}
+  .fb-panel .fb-body {padding-block:14px}
+}
+@container fb (max-width:520px) {
+  .fb-panel .fb-frame {padding-inline:12px}
+  .fb-panel .fb-filters button {padding:6px 5px;font-size:12px;gap:4px}
+  .fb-panel .fb-tabs {justify-content:space-between;gap:3px}
+  .fb-panel .fb-tab {gap:4px;padding:10px 2px}
+  .fb-panel .fb-tab svg,.fb-panel .fb-mark {display:none}
+  .fb-panel .fb-run {padding:12px 10px;gap:8px}
+  .fb-panel .fb-meta {gap:4px}
+  .fb-panel .fb-end time {font-size:10px}
+  .fb-panel .fb-track {padding:0}
+  .fb-panel .fb-track li {grid-template-columns:60px 22px minmax(0,1fr);gap:7px}
+  .fb-panel .fb-pin {height:22px}
+  .fb-panel .fb-headline h2 {font-size:18px}
+  .fb-panel .fb-top .fb-action {padding:8px 11px}
+  .fb-panel .fb-headline {gap:8px}
+}
+@media (prefers-reduced-motion:reduce) { .fb-panel button {transition:none} }
+.fb-panel .fb-wf {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.fb-panel .fb-wf-head,
+.fb-panel .fb-wf-actions,
+.fb-panel .fb-wf-path,
+.fb-panel .fb-wf-hop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: var(--fb-muted);
+  font-size: 12px;
+}
+.fb-panel .fb-wf-head strong {
+  color: var(--fb-ink);
+  font-size: 16px;
+  letter-spacing: -.015em;
+}
+.fb-panel .fb-wf-head > :last-child { margin-inline-start: auto; }
+.fb-panel .fb-wf-state {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  font-weight: 600;
+}
+.fb-panel .fb-wf-state::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.fb-panel .fb-wf-map {
+  display: grid;
+  gap: 8px;
+  background: var(--fb-soft);
+  border-radius: 10px;
+  padding: 12px;
+}
+.fb-panel .fb-wf-label { min-width: 6em; }
+.fb-panel .fb-wf-hop { flex-wrap: nowrap; max-width: 100%; }
+.fb-panel .fb-wf-hop svg { flex-shrink: 0; }
+.fb-panel .fb-wf-node {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid var(--fb-line);
+  padding: 4px 10px;
+  background: var(--fb-surface);
+  color: var(--fb-ink);
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.fb-panel .fb-wf-entry {
+  background: var(--fb-tint);
+  color: var(--fb-accent);
+  border-color: currentColor;
+}
+.fb-panel .fb-wf-entry > span { flex-shrink: 0; font-size: 11px; font-weight: 500; }
+.fb-panel .fb-wf-actions { justify-content: space-between; }
+.fb-panel .fb-wf-detail {
+  border-top: 1px solid var(--fb-line);
+  padding-block: 10px 4px;
+  color: var(--fb-ink);
+  font-size: 13px;
+}
+.fb-panel .fb-wf-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
+  gap: 10px 16px;
+  margin: 8px 0 0;
+}
+.fb-panel .fb-wf-fields dt { color: var(--fb-muted); font-size: 12px; }
+.fb-panel .fb-wf-fields dd { margin: 2px 0 0; }
+.fb-panel .fb-wf-branch {
+  display: inline-block;
+  background: var(--fb-soft);
+  border-radius: 4px;
+  padding: 1px 6px;
+  margin: 0 4px 3px 0;
+  font-size: 12px;
+}
+@container fb (max-width: 640px) {
+  .fb-panel .fb-wf-head > :last-child { margin-inline-start: 0; }
+  .fb-panel .fb-wf-head strong { width: 100%; }
+  .fb-panel .fb-wf-map { padding: 10px; gap: 10px; }
+  .fb-panel .fb-wf-label { min-width: 0; }
+  .fb-panel .fb-wf-path, .fb-panel .fb-wf-hop { gap: 5px; }
+  .fb-panel .fb-wf-actions > button { min-height: 40px; white-space: normal; }
+  .fb-panel .fb-wf-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.fb-panel .fb-sources { color:var(--fb-ink); overflow-wrap:anywhere }
+.fb-panel .fb-sources [hidden] { display:none !important }
+.fb-panel .fb-src-bar, .fb-panel .fb-src-actions, .fb-panel .fb-src-meta {
+  display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-width:0
+}
+.fb-panel .fb-src-bar { justify-content:space-between; gap:10px 16px }
+.fb-panel .fb-src-bar > * { min-width:0 }
+.fb-panel .fb-src-description { display:grid; gap:5px; flex:1 1 260px; min-width:0 }
+.fb-panel .fb-src-meta { color:var(--fb-muted); font-size:12px; line-height:1.5; gap:3px 16px; font-variant-numeric:tabular-nums }
+.fb-panel .fb-src-list { border:1px solid var(--fb-line); border-radius:12px; background:var(--fb-surface); min-width:0 }
+.fb-panel .fb-src-row { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; padding:15px 17px; font-size:13px; line-height:1.5 }
+.fb-panel .fb-src-row + .fb-src-row { border-top:1px solid var(--fb-line) }
+.fb-panel .fb-src-state { display:inline-flex; gap:5px; align-items:center; color:var(--fb-muted); font-size:12px }
+.fb-panel .fb-src-state::before { content:''; width:6px; height:6px; border-radius:50%; background:currentColor }
+.fb-panel .fb-src-state[data-tone=on] { color:var(--fb-success) }
+.fb-panel .fb-src-error { margin:0; color:var(--fb-danger); font-size:12px }
+.fb-panel .fb-src-details > summary { width:fit-content; cursor:pointer; color:var(--fb-accent); font-size:12px; padding:2px 0 }
+.fb-panel .fb-src-details > .fb-src-bar { background:var(--fb-soft); padding:10px 12px; border-radius:8px; margin-top:6px }
+.fb-panel .fb-src-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px }
+.fb-panel .fb-src-form textarea { resize:vertical; min-height:66px }
+.fb-panel .fb-src-permission, .fb-panel .fb-src-result { border-radius:8px; padding:10px 12px; line-height:1.55; background:var(--fb-tint) }
+.fb-panel .fb-src-permission { display:grid; gap:5px; font-size:12px }
+.fb-panel .fb-src-permission label { display:flex; align-items:flex-start; gap:8px; cursor:pointer }
+.fb-panel .fb-src-permission input { accent-color:var(--fb-accent); flex:none; margin:3px 0 0 }
+.fb-panel .fb-src-result > p { flex:1 1 180px; margin:0 }
+@container fb (max-width: 640px) {
+  .fb-panel .fb-src-pair { grid-template-columns:minmax(0,1fr) }
+  .fb-panel .fb-src-row { padding:13px }
+  .fb-panel .fb-src-description { flex-basis:100% }
+  .fb-panel .fb-src-actions { gap:6px }
+  .fb-panel .fb-src-actions > button { min-height:32px }
+  .fb-panel .fb-src-details > summary { padding:5px 0 }
+}
+`
 
     const S = {
-      root: {
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 12,
-        padding: 16,
-        minWidth: 0,
-        minHeight: 0,
-        color: 'var(--dsw-alias-label-primary)',
-        fontSize: 13,
-      },
-      heading: { margin: 0, fontSize: 16, fontWeight: 600 },
-      subtle: { margin: 0, fontSize: 12, color: 'var(--dsw-alias-label-secondary)' },
-      tabs: { display: 'flex', gap: 4, flexWrap: 'wrap' },
-      tab: {
-        appearance: 'none',
-        border: '1px solid var(--dsw-alias-border-l2)',
-        background: 'var(--dsw-alias-bg-layer-1)',
-        color: 'var(--dsw-alias-label-secondary)',
-        borderRadius: 6,
-        padding: '4px 10px',
-        fontSize: 12,
-        cursor: 'pointer',
-      },
-      tabActive: {
-        border: '1px solid var(--dsw-alias-brand-primary)',
-        background: 'var(--dsw-alias-interactive-bg-active)',
-        color: 'var(--dsw-alias-label-primary)',
-        fontWeight: 600,
-      },
-      body: {
-        flex: '1 1 auto',
-        minHeight: 0,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 12,
-      },
+      subtle: { margin: 0, fontSize: 12, color: 'var(--fb-muted)' },
       card: {
-        border: '1px solid var(--dsw-alias-border-l2)',
-        borderRadius: 8,
-        background: 'var(--dsw-alias-bg-layer-1)',
-        padding: 10,
+        border: '1px solid var(--fb-line)',
+        borderRadius: 13,
+        minWidth: 0,
+        background: 'var(--fb-surface)',
+        padding: 'clamp(12px,2cqi,22px)',
         display: 'flex',
         flexDirection: 'column',
         gap: 8,
@@ -616,33 +931,33 @@ window.__ModuleLoader__.load({
       field: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 },
       label: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)' },
       input: {
-        border: '1px solid var(--dsw-alias-border-l2)',
+        border: '1px solid var(--fb-line)',
         borderRadius: 6,
         background: 'var(--dsw-alias-bg-layer-2)',
         color: 'var(--dsw-alias-label-primary)',
-        padding: '4px 8px',
-        fontSize: 12,
+        padding: '8px 10px',
+        fontSize: 13,
         fontFamily: 'inherit',
         minWidth: 0,
       },
       button: {
         appearance: 'none',
-        border: '1px solid var(--dsw-alias-border-l2)',
+        border: '1px solid var(--fb-line)',
         borderRadius: 6,
         background: 'var(--dsw-alias-bg-layer-2)',
         color: 'var(--dsw-alias-label-primary)',
-        padding: '3px 10px',
+        padding: '6px 11px',
         fontSize: 12,
         fontFamily: 'inherit',
         cursor: 'pointer',
       },
       buttonPrimary: {
         appearance: 'none',
-        border: '1px solid var(--dsw-alias-button-primary-fill)',
+        border: '1px solid transparent',
         borderRadius: 6,
-        background: 'var(--dsw-alias-button-primary-fill)',
-        color: 'var(--dsw-alias-label-primary-foreground)',
-        padding: '4px 12px',
+        background: '#087768',
+        color: 'white',
+        padding: '7px 12px',
         fontSize: 12,
         fontFamily: 'inherit',
         cursor: 'pointer',
@@ -662,29 +977,11 @@ window.__ModuleLoader__.load({
         fontSize: 11,
         borderRadius: 999,
         padding: '1px 8px',
-        border: '1px solid var(--dsw-alias-border-l2)',
+        border: '1px solid var(--fb-line)',
         color: 'var(--dsw-alias-label-secondary)',
         whiteSpace: 'nowrap',
       },
       list: { display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 },
-      eventList: {
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 6,
-        maxHeight: 460,
-        overflowY: 'auto',
-        minWidth: 0,
-      },
-      event: {
-        border: '1px solid var(--dsw-alias-border-l1)',
-        borderRadius: 6,
-        padding: '6px 8px',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 2,
-        minWidth: 0,
-      },
-      eventHead: { display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' },
       badgeError: {
         fontSize: 11,
         borderRadius: 999,
@@ -703,7 +1000,7 @@ window.__ModuleLoader__.load({
       },
       formGrid: {
         display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 205px), 1fr))',
         gap: 10,
       },
       formFull: { gridColumn: '1 / -1' },
@@ -1746,54 +2043,12 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /**
-     * The status badge of one flow.
-     *
-     * @param {object} props - the badge
-     * @param {string} props.status - the flow status
-     * @param {Function} props.t - the translate function
-     * @returns {object} the badge element
-     */
-    function StatusBadge(props) {
-      const status = readString(props.status)
-      const key = `flow.status.${status}`
-      const style = { ...S.badge }
-      if (status === 'running') style.borderColor = 'var(--dsw-alias-brand-primary)'
-      if (status === 'waiting_human') style.borderColor = 'var(--dsw-alias-state-warn-primary)'
-      if (status === 'done') style.borderColor = 'var(--dsw-alias-state-success-primary)'
-      if (status === 'abandoned') style.borderColor = 'var(--dsw-alias-state-error-primary)'
-      const known = status === 'running' || status === 'waiting_human' || status === 'done' || status === 'abandoned'
-      return h('span', { style }, known ? props.t(key) : props.t('flow.status.other'))
-    }
-
-    /**
-     * The tab bar.
-     *
-     * @param {object} props - the bar
-     * @param {string} props.tab - the open tab
-     * @param {Function} props.onSelect - the tab picker
-     * @param {Function} props.t - the translate function
-     * @returns {object} the bar element
-     */
     function TabBar(props) {
-      return h(
-        'div',
-        { style: S.tabs, role: 'tablist' },
-        TABS.map((id) =>
-          h(
-            'button',
-            {
-              key: id,
-              type: 'button',
-              role: 'tab',
-              'aria-selected': props.tab === id,
-              style: props.tab === id ? { ...S.tab, ...S.tabActive } : S.tab,
-              onClick: () => props.onSelect(id),
-            },
-            props.t(`tab.${id}`),
-          ),
-        ),
-      )
+      return h('div',{className:'fb-tabs',role:'tablist'},
+        TABS.map(id=>h('button',{
+          type:'button',key:id,role:'tab','data-tab':id,className:'fb-tab',
+          'aria-selected':props.tab===id,onClick:()=>props.onSelect(id)
+        },icon(id),props.t('tab.'+id))))
     }
 
     /* ------------------------------------------------------------------ *
@@ -2032,6 +2287,12 @@ window.__ModuleLoader__.load({
     function SourcesTab(props) {
       const t = props.t
       const sources = asList(props.state.data)
+      const [opened, setOpened] = React.useState(Boolean(props.trigger))
+      const [run, setRun] = React.useState('')
+      const [confirmId, setConfirmId] = React.useState(null)
+      const handledTrigger = React.useRef(null)
+      const triggerBox = React.useRef(null)
+      const editorBox = React.useRef(null)
       const [busy, setBusy] = React.useState(false)
       const [notice, setNotice] = React.useState('')
       const [failed, setFailed] = React.useState(false)
@@ -2041,7 +2302,7 @@ window.__ModuleLoader__.load({
         if (busy) return
         let mounted = true
         apiGet('/permission-default').then(value => {
-          if (mounted && value?.name && value.sandbox && value.approval) setHostPermission(value)
+          if (mounted) setHostPermission(value?.name && value.sandbox && value.approval ? value : null)
         }).catch(() => { if (mounted) setHostPermission(null) })
         return () => { mounted = false }
       }, [busy])
@@ -2050,9 +2311,26 @@ window.__ModuleLoader__.load({
         subjectId: '',
         title: '',
         prompt: '',
-        workflow: '',
+        workflow: readString(props.trigger?.workflow),
         workspacePath: '',
       })
+
+      // Opening a different workflow never carries a previous permission choice.
+      React.useEffect(() => {
+        if (!props.trigger || handledTrigger.current === props.trigger.seq) return
+        handledTrigger.current = props.trigger.seq
+        setOpened(true)
+        setInherit(false)
+        change('workflow', readString(props.trigger.workflow))
+      }, [props.trigger?.seq])
+      React.useEffect(() => {
+        if (opened) triggerBox.current?.scrollIntoView?.({ block: 'nearest' })
+      }, [opened, props.trigger?.seq])
+      React.useEffect(() => {
+        if (props.editor) editorBox.current?.scrollIntoView?.({ block: 'nearest' })
+      }, [props.editor?.id])
+      const workflows = Array.isArray(props.workflows) ? props.workflows : []
+      const unavailable = form.workflow !== '' && !workflows.includes(form.workflow)
 
       /**
        * Change one field of the trigger form.
@@ -2073,7 +2351,9 @@ window.__ModuleLoader__.load({
        */
       async function submit(event) {
         event.preventDefault()
+        if (busy || unavailable) return
         setBusy(true)
+        setRun('')
         setNotice('')
         setFailed(false)
         try {
@@ -2093,6 +2373,7 @@ window.__ModuleLoader__.load({
           const step = text(outcome.step, '-')
           const reason = text(outcome.reason, '-')
           const detail = text(outcome.detail, '')
+          if (status === 'started' || status === 'merged') setRun(readString(outcome.flowId))
           if (status === 'started') {
             setNotice(t('trigger.accepted', { flowId, step }))
           } else if (status === 'merged') {
@@ -2113,13 +2394,14 @@ window.__ModuleLoader__.load({
         const onChange = (event) => change(name, event.target.value)
         const identity = controlIdentity('trigger', name)
         return h(
-          'label',
+          'div',
           { key: name, style: S.field },
           h('label', { htmlFor: identity.id, style: S.label }, t(labelKey)),
           options === undefined
-            ? h('input', {
+            ? h(name === 'prompt' ? 'textarea' : 'input', {
                 ...identity,
-                type: 'text',
+                ...(name === 'prompt' ? { rows: 3 } : { type: 'text' }),
+                disabled: busy,
                 value: form[name],
                 placeholder: placeholderKey === undefined ? '' : t(placeholderKey),
                 style: S.input,
@@ -2127,820 +2409,474 @@ window.__ModuleLoader__.load({
               })
             : h(
                 'select',
-                { ...identity, value: form[name], style: S.input, onChange },
+                { ...identity, value: form[name], style: S.input, onChange, disabled: busy },
                 h('option', { value: '' }, t('trigger.workflowDefault')),
+                unavailable ? h('option', { value: form.workflow, disabled: true }, form.workflow) : null,
                 options.map((name2) => h('option', { key: name2, value: name2 }, name2)),
               ),
         )
       }
 
-      return h(
-        'div',
-        { style: S.list },
-        props.state.status === 'error'
-          ? h('p', { style: S.error }, props.state.error)
-          : null,
-        // The editor of one source. It sits above the list, so the reader
-        // sees what is being edited right next to the other sources.
-        props.editor === null
-          ? h(
-              'div',
-              { style: S.row },
-              h(
-                'button',
-                {
-                  type: 'button',
-                  style: S.buttonPrimary,
-                  onClick: () => {
-                    props.onNew()
-                  },
-                },
-                t('source.new'),
-              ),
-            )
-          : h(SourceForm, {
-              kind: props.editor.kind,
-              id: props.editor.id,
-              state: props.editor.state,
-              busy: props.editor.busy,
-              workflows: props.workflows,
-              onChange: props.onEditorChange,
-              onKind: props.onEditorKind,
-              onSubmit: props.onEditorSubmit,
-              onCancel: props.onEditorCancel,
-              t,
-            }),
-        sources.length === 0
-          ? h('p', { style: S.notice }, props.state.status === 'loading' ? t('loading') : t('empty'))
-          : sources.map((source) => {
-              const id = text(source.id, '')
-              const enabled = source.enabled === true
-              const kind = text(source.kind, '')
-              const builtin = isBuiltinSourceId(id)
-              const definitionError = readString(source.error)
-              const lastError = readString(source.lastError)
-              const testResult = props.testResults[id]
-              const removable = props.removing[id] === true
-              return h(
-                'div',
-                { key: id, style: S.card },
-                h(
-                  'div',
-                  { style: S.row },
-                  h('strong', { style: { fontSize: 13 } }, text(source.label, id)),
-                  h('span', { style: S.badge }, enabled ? t('source.enabled') : t('source.disabled')),
-                  h('span', { style: S.badge }, kind === '' ? t('unknown') : kind),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      style: S.button,
-                      onClick: () => {
-                        void props.onToggle(id, !enabled)
-                      },
-                    },
-                    enabled ? t('source.disable') : t('source.enable'),
-                  ),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      style: S.button,
-                      onClick: () => {
-                        props.onEdit(id)
-                      },
-                    },
-                    t('source.edit'),
-                  ),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      style: props.testing === id ? { ...S.button, ...S.buttonDisabled } : S.button,
-                      disabled: props.testing === id,
-                      onClick: () => {
-                        props.onTest(id)
-                      },
-                    },
-                    props.testing === id ? t('source.testing') : t('source.test'),
-                  ),
-                  removable
-                    ? h(
-                        'button',
-                        {
-                          type: 'button',
-                          style: { ...S.button, color: 'var(--dsw-alias-state-error-primary)' },
-                          onClick: () => {
-                            props.onRemove(id)
-                          },
-                        },
-                        t('source.removeConfirm'),
-                      )
-                    : h(
-                        'button',
-                        {
-                          type: 'button',
-                          style: builtin ? { ...S.button, ...S.buttonDisabled } : S.button,
-                          disabled: builtin,
-                          title: builtin ? t('source.removeBuiltin') : '',
-                          onClick: () => {
-                            props.onRemoveAsk(id)
-                          },
-                        },
-                        t('source.remove'),
-                      ),
-                ),
-                h(
-                  'dl',
-                  { style: S.grid },
-                  h(Field, { key: 'kind', label: t('source.kind'), value: text(source.kind, t('unknown')) }),
-                  h(Field, { key: 'id', label: t('source.id'), value: h('span', { style: S.mono }, id) }),
-                  h(Field, {
-                    key: 'count',
-                    label: t('source.events'),
-                    value: typeof source.eventCount === 'number' ? String(source.eventCount) : '0',
-                  }),
-                  h(Field, {
-                    key: 'last',
-                    label: t('source.lastEvent'),
-                    value:
-                      typeof source.lastEventAt === 'number'
-                        ? formatTime(source.lastEventAt)
-                        : t('source.never'),
-                  }),
-                  h(Field, {
-                    key: 'error',
-                    label: t('source.lastError'),
-                    value:
-                      lastError === ''
-                        ? '-'
-                        : h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, lastError),
-                  }),
-                ),
-                // The failure reason of a broken definition is shown right
-                // where the reader sees the source: a definition the Host
-                // could not understand is disabled, and the panel says why.
-                definitionError === ''
-                  ? null
-                  : h(
-                      'p',
-                      { style: { ...S.error, margin: 0 } },
-                      `${t('source.error')}: ${definitionError}`,
-                    ),
-                 testResult === undefined ? null : h('div', { style: S.formGrid }, testResult),
-                 // A changed source's first poll only records the current
-                 // state: zero events and "never" are the expected baseline.
-                 // Without a completed poll the wording stays neutral.
-                 (typeof source.eventCount === 'number' ? source.eventCount : 0) === 0 &&
-                 typeof source.lastEventAt !== 'number' &&
-                 lastError === '' &&
-                 definitionError === ''
-                   ? h(
-                       'p',
-                       { style: S.notice, 'data-flowboard-baseline': props.pollCount >= 1 ? 'ready' : 'unknown' },
-                       props.pollCount >= 1 ? t('source.baselineReady') : t('source.baselineUnknown'),
-                     )
-                   : null,
-               )
-            }),
-        h(
-          'form',
-          { id: 'flowboard-trigger-form', style: { ...S.card, gap: 10 }, onSubmit: (event) => { void submit(event) } },
-          h('strong', { style: { fontSize: 13 } }, t('trigger.heading')),
+      function action(label, onClick, disabled = false, style = S.button, title = '') {
+        return h('button', {
+          type: 'button', onClick, disabled, title: title || undefined,
+          style: disabled ? { ...style, ...S.buttonDisabled } : style,
+        }, t(label))
+      }
+
+      const manual = h('div', { ref: triggerBox, hidden: !opened },
+        h('form', {
+          id: 'flowboard-trigger-form', className: 'fb-src-form',
+          style: { ...S.card, gap: 12 }, onSubmit: submit,
+        },
+          h('div', { className: 'fb-src-bar' },
+            h('strong', null, t('trigger.heading')),
+            action('ui.sources.fold', () => { setOpened(false); setInherit(false) }),
+          ),
           h('p', { style: S.subtle }, t('trigger.intro')),
-          h(
-            'div',
-            { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 } },
+          h('div', { className: 'fb-src-pair' },
+            field('workflow', 'trigger.workflow', undefined, workflows),
+            field('title', 'trigger.title', 'trigger.placeholder.title'),
             field('subjectKind', 'trigger.subjectKind', 'trigger.placeholder.kind'),
             field('subjectId', 'trigger.subjectId', 'trigger.placeholder.subject'),
-            field('title', 'trigger.title', 'trigger.placeholder.title'),
-            field('workflow', 'trigger.workflow', undefined, props.workflows),
           ),
+          unavailable ? h('p', { role: 'alert', style: S.error }, t('ui.sources.unavailable')) : null,
           field('prompt', 'trigger.prompt', 'trigger.placeholder.prompt'),
           field('workspacePath', 'trigger.workspacePath', 'trigger.placeholder.path'),
-          hostPermission ? h('label', { style: { ...S.row, flexWrap: 'nowrap', alignItems: 'flex-start', cursor: 'pointer' } },
-            h('input', {
-              type: 'checkbox', name: 'hostPermission', checked: inherit, disabled: busy,
-              onChange: event => setInherit(event.target.checked),
-            }),
-            h('span', { style: { minWidth: 0, overflowWrap: 'anywhere' } }, t('trigger.permission', hostPermission)),
-          ) : null,
-          h('p', { style: S.subtle }, t(hostPermission ? 'trigger.scope' : 'trigger.unavailable')),
-          h(
-            'div',
-            { style: S.row },
-            h(
-              'button',
-              { type: 'submit', style: busy ? { ...S.buttonPrimary, ...S.buttonDisabled } : S.buttonPrimary, disabled: busy },
-              busy ? t('trigger.submitting') : t('trigger.submit'),
-            ),
+          h('div', { className: 'fb-src-permission' },
+            hostPermission ? h('label', null,
+              h('input', {
+                type: 'checkbox', name: 'hostPermission', checked: inherit, disabled: busy,
+                onChange: event => setInherit(event.target.checked),
+              }),
+              h('span', null, t('trigger.permission', hostPermission)),
+            ) : null,
+            h('p', { style: S.subtle }, t(hostPermission ? 'trigger.scope' : 'trigger.unavailable')),
           ),
-          notice === '' ? null : h('p', { style: failed ? S.error : S.notice }, notice),
+          h('div', { style: S.row },
+            h('button', {
+              type: 'submit', disabled: busy || unavailable,
+              style: busy || unavailable ? { ...S.buttonPrimary, ...S.buttonDisabled } : S.buttonPrimary,
+            }, busy ? t('trigger.submitting') : t('trigger.submit')),
+          ),
         ),
       )
-    }
 
-    /* ------------------------------------------------------------------ *
-     * The workflows tab
-     * ------------------------------------------------------------------ */
-
-    /**
-     * One step of a workflow, as the Host's step view carries it.
-     *
-     * The prompt never leaves the Host, so the summary shows only the
-     * transitions, the budget and the two presets.
-     *
-     * @param {object} props - the step
-     * @param {object} props.step - the step view
-     * @param {Function} props.t - the translate function
-     * @returns {object} the step element
-     */
-    function WorkflowStep(props) {
-      const t = props.t
-      const step = props.step !== null && typeof props.step === 'object' ? props.step : {}
-      const failKeys = Array.isArray(step.on_failKeys)
-        ? step.on_failKeys.filter((key) => typeof key === 'string')
-        : []
-      /** @type {object[]} */
-      const parts = [
-        h('span', { key: 'on_pass' }, `${t('workflow.onPass')}: ${text(step.on_pass, '-')}`),
-        h('span', { key: 'on_fail' }, `${t('workflow.onFail')}: ${failKeys.length === 0 ? '-' : failKeys.join(', ')}`),
-        h('span', { key: 'max_runs' }, `${t('workflow.maxRuns')}: ${typeof step.max_runs === 'number' ? step.max_runs : '-'}`),
-        h('span', { key: 'timeout' }, `${t('workflow.timeout')}: ${text(step.timeout, '-')}`),
-        h('span', { key: 'agent_preset' }, `${t('workflow.agentPreset')}: ${text(step.agent_preset, '-')}`),
-        h('span', { key: 'permission_preset' }, `${t('workflow.permissionPreset')}: ${step.permission_preset === 'owner-choice' ? t('workflow.choice') : text(step.permission_preset, '-')}`),
-      ]
-      if (step.once === true) parts.push(h('span', { key: 'once' }, t('workflow.once')))
-      return h(
-        'div',
-        {
-          style: {
-            border: '1px solid var(--dsw-alias-border-l1)',
-            borderRadius: 6,
-            padding: '6px 8px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 2,
-          },
-        },
-        h('strong', { style: { fontSize: 12 } }, text(step.name, '-')),
-        h(
-          'div',
-          { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)', display: 'flex', gap: 10, flexWrap: 'wrap' } },
-          parts,
-        ),
-      )
-    }
-
-    /**
-     * The workflows tab: the loaded flow specs, each expandable to its
-     * step summary. It stays read only — the Host owns the flow specs.
-     *
-     * @param {object} props - the tab
-     * @param {object} props.state - the load state
-     * @param {Function} props.t - the translate function
-     * @returns {object} the tab element
-     */
-    function WorkflowsTab(props) {
-      const t = props.t
-      const workflows = asList(props.state.data)
-      // The open workflow, by name. One at a time keeps the list short.
-      const [open, setOpen] = React.useState('')
-      if (props.state.status === 'error') return h('p', { style: S.error }, props.state.error)
-      if (workflows.length === 0) {
-        return h('p', { style: S.notice }, props.state.status === 'loading' ? t('loading') : t('empty'))
-      }
-      return h(
-        'div',
-        { style: S.list },
-        h('p', { style: S.notice }, t('workflow.intro')),
-        workflows.map((workflow) => {
-          const name = text(workflow.name, '')
-          const steps = Array.isArray(workflow.steps) ? workflow.steps : []
-          const error = readString(workflow.error)
-          const origin = workflow.origin === 'user' ? t('workflow.originUser') : t('workflow.originSystem')
-          const enabled = workflow.enabled !== false
-          const expanded = open === name && name !== ''
-          return h(
-            'div',
-            { key: name, style: S.card },
-            h(
-              'div',
-              { style: S.row },
-              h('strong', { style: { fontSize: 13 } }, name),
-              h('span', { style: S.badge }, `${t('workflow.origin')}: ${origin}`),
-              h('span', {
-                style: enabled ? S.badge : { ...S.badge, color: 'var(--dsw-alias-state-error-primary)' },
-              }, enabled ? t('workflow.enabled') : t('workflow.disabled')),
-              h(
-                'button',
-                {
-                  type: 'button',
-                  style: S.button,
-                  'aria-expanded': expanded,
-                  disabled: steps.length === 0,
-                  onClick: () => setOpen((current) => (current === name ? '' : name)),
-                },
-                expanded ? t('workflow.hideSteps') : t('workflow.showSteps'),
+      function sourceRow(source) {
+        const id = text(source.id, '')
+        const kind = readString(source.kind)
+        const enabled = source.enabled === true
+        const builtin = isBuiltinSourceId(id)
+        const count = typeof source.eventCount === 'number' ? source.eventCount : 0
+        const last = typeof source.lastEventAt === 'number' ? formatTime(source.lastEventAt) : ''
+        const lastError = readString(source.lastError)
+        const definitionError = readString(source.error)
+        const testResult = props.testResults[id]
+        const testing = props.testing === id
+        const confirming = !builtin && confirmId === id && props.removing[id] === true
+        const typeLabel = kind === 'manual' ? t('trigger.heading')
+          : kind === 'loopback-webhook' ? t('ui.sources.webhook') : sourceKindLabel(kind, t)
+        const label = readString(source.label)
+        const name = builtin && (!label || label === id) ? typeLabel : label || id
+        const attention = lastError !== '' || definitionError !== ''
+        const danger = { ...S.button, color: 'var(--fb-danger)' }
+        return h('article', { key: id, className: 'fb-src-row', 'aria-label': name },
+          h('div', { className: 'fb-src-bar' },
+            h('div', { className: 'fb-src-description' },
+              h('div', { style: S.row },
+                h('strong', null, name),
+                h('span', { className: 'fb-src-state', 'data-tone': enabled ? 'on' : 'off' },
+                  t(enabled ? 'source.enabled' : 'source.disabled')),
+                attention ? h('span', { className: 'fb-src-error' }, t('ui.sources.attention')) : null,
+              ),
+              h('div', { className: 'fb-src-meta' },
+                name === typeLabel ? null : h('span', null, typeLabel),
+                h('span', null, t('ui.sources.events', { count })),
+                h('span', null, t('source.lastEvent'), ' ', last || t('source.never')),
               ),
             ),
-            h(
-              'dl',
-              { style: S.grid },
-              h(Field, { key: 'entry', label: t('workflow.entry'), value: text(workflow.entry, '-') }),
-              h(Field, {
-                key: 'origin',
-                label: t('workflow.origin'),
-                value: origin,
-              }),
-              h(Field, {
-                key: 'enabled',
-                label: t('workflow.enabled'),
-                value: enabled ? t('source.enabled') : t('source.disabled'),
-              }),
-              h(Field, {
-                key: 'steps',
-                label: t('workflow.steps'),
-                value: t('workflow.stepCount', { count: steps.length }),
-              }),
-              h(Field, {
-                key: 'error',
-                label: t('workflow.error'),
-                value:
-                  error === ''
-                    ? '-'
-                    : h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, error),
-              }),
+            h('div', { className: 'fb-src-actions' },
+              action(testing ? 'source.testing' : 'source.test', () => props.onTest(id), testing),
+              action('source.edit', () => props.onEdit(id)),
+              action(enabled ? 'source.disable' : 'source.enable', () => props.onToggle(id, !enabled)),
             ),
-            expanded
-              ? h(
-                  'div',
-                  { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
-                  steps.map((step, index) =>
-                    h(WorkflowStep, { key: `${text(step?.name, '')}-${index}`, step, t }),
-                  ),
-                )
-              : null,
-          )
-        }),
-      )
-    }
-
-    /* ------------------------------------------------------------------ *
-     * The running tab
-     * ------------------------------------------------------------------ */
-
-    /**
-     * The running tab: the flows in the ledger.
-     *
-     * The tab opens with the **pending notifications**: the flows that
-     * wait for a human, with the reason they wait and a retry button.
-     * A Delivery is the plugin's only channel to a person, so it is
-     * worth the top of the tab.
-     *
-     * @param {object} props - the tab
-     * @param {object} props.state - the load state
-     * @param {Record<string, string>} props.causes - failure causes by flow id
-     * @param {Record<string, object>} props.deliveries - the Delivery records by flow id
-     * @param {string} props.retrying - the flow id whose retry runs, empty when none does
-     * @param {boolean} props.modelSettingsTried - whether the model-settings hint was clicked without a shell
-     * @param {Function} props.onRetry - the retry runner
-     * @param {Function} props.onOpen - the session opener
-     * @param {Function} props.onFilterEvents - the event filter picker
-     * @param {Function} props.onModelSettings - the model-settings opener
-     * @param {string} props.notice - the last action notice
-     * @param {Function} props.t - the translate function
-     * @returns {object} the tab element
-     */
-    function FlowsTab(props) {
-      const t = props.t
-      const flows = asList(props.state.data)
-      const waiting = flows.filter((flow) => text(flow.status, '') === 'waiting_human')
-
-      /**
-       * Render the retry button of one flow.
-       *
-       * Only a flow that waits for a human may be retried. Every other
-       * state gets a **disabled** button that says why, so the reader
-       * learns the rule instead of clicking into a refusal.
-       *
-       * @param {object} flow - the flow
-       * @param {string} id - the flow id
-       * @returns {object} the button element
-       */
-      function retryButton(flow, id) {
-        const status = text(flow.status, '')
-        const retryable = status === 'waiting_human'
-        const busy = props.retrying === id
-        const reason = retryable
-          ? t('flow.retry')
-          : status === 'running'
-            ? t('flow.retryDisabled.running')
-            : status === 'done'
-              ? t('flow.retryDisabled.done')
-              : status === 'abandoned'
-                ? t('flow.retryDisabled.abandoned')
-                : t('flow.retryDisabled.other')
-        return h(
-          'button',
-          {
-            id: `flowboard-flow-retry-${id}`,
-            name: `flowboard.flow.retry.${id}`,
-            type: 'button',
-            style: retryable && !busy ? S.button : { ...S.button, ...S.buttonDisabled },
-            disabled: !retryable || busy,
-            title: reason,
-            onClick: () => {
-              if (!retryable) return
-              props.onRetry(id)
+          ),
+          definitionError && h('p', { className: 'fb-src-error' }, t('source.error'), ' · ', definitionError),
+          lastError && h('p', { className: 'fb-src-error' }, t('source.lastError'), ' · ', lastError),
+          count === 0 && !last && !attention
+            ? h('p', { style: S.subtle, 'data-flowboard-baseline': props.pollCount >= 1 ? 'ready' : 'unknown' },
+                props.pollCount >= 1 ? t('source.baselineReady') : t('source.baselineUnknown'))
+            : null,
+          testResult === undefined ? null : h('div', { style: S.formGrid }, testResult),
+          h('details', {
+            className: 'fb-src-details',
+            onToggle: event => {
+              if (!event.currentTarget.open) setConfirmId(current => current === id ? null : current)
             },
           },
-          busy ? t('flow.retrying') : t('flow.retry'),
-        )
-      }
-
-      /**
-       * Render the model-not-ready supplement of one report_missing cause.
-       *
-       * `report_missing` stays exactly what the ledger recorded: this is
-       * only an explanation beside the cause, so the errorCause semantics
-       * do not change. A missing model provider is the common reason a
-       * native session ends without a structured receipt.
-       *
-       * @param {string} cause - the failure cause
-       * @returns {object | null} the hint element, or null for other causes
-       */
-      function modelHint(cause) {
-        if (cause !== 'report_missing') return null
-        return h(
-          'div',
-          {
-            key: 'model-hint',
-            id: 'flowboard-model-hint',
-            style: { ...S.card, gap: 6, background: 'var(--dsw-alias-bg-layer-2)' },
-          },
-          h('p', { style: S.notice }, t('flow.modelNotReady')),
-          h(
-            'button',
-            {
-              id: 'flowboard-model-settings',
-              name: 'flowboard.modelSettings',
-              type: 'button',
-              style: S.buttonPrimary,
-              onClick: () => props.onModelSettings(),
-            },
-            t('flow.modelSettings'),
-          ),
-          props.modelSettingsTried
-            ? h('p', { style: S.subtle }, t('flow.modelSettingsHint'))
-            : null,
-        )
-      }
-
-      /**
-       * Render the pending notifications section.
-       *
-       * @returns {object} the section element
-       */
-      function pendingSection() {
-        return h(
-          'div',
-          { style: { ...S.card, gap: 8 } },
-          h('strong', { style: { fontSize: 13 } }, t('flow.pending.heading')),
-          h('p', { style: S.subtle }, t('flow.pending.intro')),
-          waiting.some((flow) => readString(props.causes[text(flow.id, '')]) === 'report_missing')
-            ? modelHint('report_missing')
-            : null,
-          waiting.length === 0
-            ? h('p', { style: S.notice }, t('flow.pending.empty'))
-            : waiting.map((flow) => {
-                const id = text(flow.id, '')
-                const delivery = props.deliveries[id]
-                const cause = readString(props.causes[id])
-                const subject = flow.subject !== null && typeof flow.subject === 'object' ? flow.subject : null
-                const count = delivery !== undefined && typeof delivery?.count === 'number' ? delivery.count : 1
-                const waitingSince =
-                  delivery !== undefined && typeof delivery?.createdAt === 'number' ? delivery.createdAt : null
-                const elapsed = waitingSince === null ? null : Date.now() - waitingSince
-                return h(
-                  'div',
-                  {
-                    key: id,
-                    style: {
-                      border: '1px solid var(--dsw-alias-border-l1)',
-                      borderRadius: 6,
-                      padding: '6px 8px',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 4,
-                    },
-                  },
-                  h(
-                    'div',
-                    { style: S.row },
-                    h('strong', { style: { ...S.mono, fontSize: 12 } }, id),
-                    cause === ''
-                      ? null
-                      : h('span', { style: S.badgeWarn }, t('flow.causeBadge', { cause })),
-                    h(
-                      'span',
-                      { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } },
-                      count === 1 ? t('flow.pending.countOnce') : t('flow.pending.count', { count }),
-                    ),
-                    elapsed === null
-                      ? null
-                      : h(
-                          'span',
-                          { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } },
-                          t('flow.pending.waiting', { duration: formatDuration(elapsed) }),
-                        ),
-                    retryButton(flow, id),
-                  ),
-                  h(
-                    'div',
-                    { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)', display: 'flex', gap: 10, flexWrap: 'wrap' } },
-                    subject === null
-                      ? null
-                      : h(
-                          'span',
-                          null,
-                          `${t('flow.pending.subject')}: ${text(subject.kind, '?')} · ${text(subject.id, '-')}`,
-                        ),
-                    h('span', null, `${t('flow.pending.step')}: ${text(flow.currentStep, '-')}`),
-                    cause === '' ? null : h('span', null, `${t('flow.pending.cause')}: ${cause}`),
-                    waitingSince === null
-                      ? null
-                      : h('span', null, `${t('flow.pending.since')}: ${formatTime(waitingSince)}`),
-                  ),
-                )
-              }),
-        )
-      }
-
-      if (props.state.status === 'error') return h('p', { style: S.error }, props.state.error)
-      if (flows.length === 0) {
-        return h(
-          'div',
-          { style: S.list },
-          pendingSection(),
-          props.notice === '' ? null : h('p', { style: S.notice }, props.notice),
-          h('p', { style: S.notice }, props.state.status === 'loading' ? t('loading') : t('empty')),
-        )
-      }
-      return h(
-        'div',
-        { style: S.list },
-        props.notice === '' ? null : h('p', { style: S.notice }, props.notice),
-        pendingSection(),
-        flows.map((flow) => {
-          const id = text(flow.id, '')
-          const sessionId = readString(flow.sessionId)
-          const subject = flow.subject !== null && typeof flow.subject === 'object' ? flow.subject : null
-          const steps = flow.steps !== null && typeof flow.steps === 'object' ? flow.steps : {}
-          const cause = readString(props.causes[id])
-          return h(
-            'div',
-            { key: id, style: S.card },
-            h(
-              'div',
-              { style: S.row },
-              h('strong', { style: { ...S.mono, fontSize: 12 } }, id),
-              h(StatusBadge, { status: flow.status, t }),
-              cause === ''
-                ? null
-                : h('span', { style: S.badgeWarn }, t('flow.causeBadge', { cause })),
-              h(
-                'button',
-                {
-                  id: `flowboard-flow-open-${id}`,
-                  name: `flowboard.flow.open.${id}`,
-                  type: 'button',
-                  style: sessionId === '' ? { ...S.button, ...S.buttonDisabled } : S.button,
-                  disabled: sessionId === '',
-                  title: sessionId === '' ? t('flow.sessionPending') : t('flow.open'),
-                  onClick: () => {
-                    if (sessionId !== '') props.onOpen(sessionId)
-                  },
-                },
-                sessionId === '' ? t('flow.sessionPending') : t('flow.open'),
+            h('summary', null, t('ui.sources.details')),
+            h('div', { className: 'fb-src-bar' },
+              h('div', { className: 'fb-src-meta' },
+                h('span', null, t('source.id'), ' ', h('code', null, id)),
+                h('span', null, t('source.kind'), ' ', h('code', null, kind || t('unknown'))),
+                builtin ? h('span', null, t('source.builtinNote')) : null,
               ),
-              retryButton(flow, id),
-              h(
-                'button',
-                {
-                  id: `flowboard-flow-events-${id}`,
-                  name: `flowboard.flow.events.${id}`,
-                  type: 'button',
-                  style: S.button,
-                  onClick: () => props.onFilterEvents(id),
-                },
-                t('flow.eventsOnly'),
+              h('div', { className: 'fb-src-actions' },
+                confirming ? action('source.removeCancel', () => setConfirmId(null)) : null,
+                confirming
+                  ? action('source.removeConfirm', () => { setConfirmId(null); props.onRemove(id) }, false, danger)
+                  : action('source.remove', () => { setConfirmId(id); props.onRemoveAsk(id) },
+                      builtin, builtin ? S.button : danger, builtin ? t('source.removeBuiltin') : ''),
               ),
             ),
-            h(
-              'dl',
-              { style: S.grid },
-              h(Field, {
-                key: 'subject',
-                label: t('flow.subject'),
-                value:
-                  subject === null
-                    ? '-'
-                    : `${text(subject.kind, t('unknown'))} · ${text(subject.id, '-')}`,
-              }),
-              h(Field, { key: 'workflow', label: t('flow.workflow'), value: text(flow.workflow, '-') }),
-              h(Field, { key: 'step', label: t('flow.step'), value: text(flow.currentStep, '-') }),
-              h(Field, {
-                key: 'round',
-                label: t('flow.round'),
-                value: typeof flow.round === 'number' ? String(flow.round) : '-',
-              }),
-              h(Field, {
-                key: 'updated',
-                label: t('flow.updated'),
-                value: formatTime(flow.updatedAt) === '' ? '-' : formatTime(flow.updatedAt),
-              }),
-              h(Field, {
-                key: 'session',
-                label: t('flow.session'),
-                value:
-                  sessionId === ''
-                    ? t('flow.sessionPending')
-                    : h('span', { style: S.mono }, sessionId),
-              }),
-              flow.status === 'waiting_human'
-                ? h(Field, {
-                    key: 'cause',
-                    label: t('flow.cause'),
-                    value:
-                      cause === ''
-                        ? t('flow.noCause')
-                        : h('span', { style: { color: 'var(--dsw-alias-state-warn-primary)' } }, cause),
-                  })
-                : null,
-              flow.status === 'waiting_human'
-                ? h(Field, {
-                    key: 'delivery',
-                    label: t('flow.delivery'),
-                    value: deliverySummary(props.deliveries[id], t),
-                  })
-                : null,
-            ),
-            Object.keys(steps).length === 0
-              ? null
-              : h(
-                  'div',
-                  { style: { display: 'flex', gap: 8, flexWrap: 'wrap', fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } },
-                  Object.keys(steps).map((stepName) => {
-                    const ledger = steps[stepName] !== null && typeof steps[stepName] === 'object' ? steps[stepName] : {}
-                    const runs = typeof ledger.runs === 'number' ? ledger.runs : 0
-                    const verdict = text(ledger.lastVerdict, '')
-                    return h(
-                      'span',
-                      { key: stepName, style: { border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 999, padding: '1px 8px' } },
-                      `${stepName} × ${runs}${verdict === '' ? '' : ` · ${verdict}`}`,
-                    )
-                  }),
-                ),
-            modelHint(cause),
-          )
-        }),
-      )
-    }
-
-    /* ------------------------------------------------------------------ *
-     * The events tab
-     * ------------------------------------------------------------------ */
-
-    /**
-     * The events tab: the audit tail, filtered by flow.
-     *
-     * @param {object} props - the tab
-     * @param {object} props.state - the load state
-     * @param {string} props.filter - the flow id filter
-     * @param {Function} props.onFilter - the filter setter
-     * @param {boolean} props.autoScroll - whether the list follows the tail
-     * @param {Function} props.onAutoScroll - the auto-scroll switch
-     * @param {object} props.scrollRef - the scroll container ref
-     * @returns {object} the tab element
-     */
-    function EventsTab(props) {
-      const t = props.t
-      const events = asList(props.state.data)
-      const filterIdentity = controlIdentity('events', 'filter')
-      return h(
-        'div',
-        { style: S.list },
-        h(
-          'div',
-          { style: S.row },
-          h(
-            'label',
-            { style: { ...S.field, flex: '1 1 220px' } },
-            h('label', { htmlFor: filterIdentity.id, style: S.label }, t('events.filter')),
-            h('input', {
-              ...filterIdentity,
-              type: 'text',
-              value: props.filter,
-              placeholder: t('events.filterPlaceholder'),
-              style: S.input,
-              onChange: (event) => props.onFilter(event.target.value),
-            }),
           ),
-          props.filter === ''
-            ? null
-            : h(
-                'button',
-                { type: 'button', style: S.button, onClick: () => props.onFilter('') },
-                t('events.clear'),
-              ),
-          h(
-            'label',
-            { style: { ...S.row, fontSize: 12 } },
-            h('input', {
-              ...controlIdentity('events', 'autoScroll'),
-              type: 'checkbox',
-              checked: props.autoScroll,
-              onChange: (event) => props.onAutoScroll(event.target.checked),
-            }),
-            t('events.autoScroll'),
-          ),
-          h('span', { style: S.notice }, t('events.limit', { count: EVENT_LIMIT })),
+        )
+      }
+
+      return h('div', { style: S.list, className: 'fb-sources' },
+        manual,
+        notice === '' ? null : h('div', { className: 'fb-src-bar fb-src-result', role: failed ? 'alert' : 'status' },
+          h('p', { style: failed ? S.error : S.notice }, notice),
+          run && props.onViewRun ? action('ui.sources.viewRun', () => props.onViewRun(run)) : null,
         ),
         props.state.status === 'error' ? h('p', { style: S.error }, props.state.error) : null,
-        events.length === 0
-          ? h('p', { style: S.notice }, props.state.status === 'loading' ? t('loading') : t('events.empty'))
-          : h(
-              'div',
-              {
-                ref: props.scrollRef,
-                style: S.eventList,
-                onScroll: (event) => props.onScroll(event.target),
-              },
-              events.map((record, index) => {
-                const subject = record.subject !== null && typeof record.subject === 'object' ? record.subject : null
-                const key = `${readString(record.ts)}-${readString(record.flowId)}-${index}`
-                const name = text(record.event, '-')
-                // The event name gets its own wording, so a retry and a
-                // source error read differently from the raw audit name.
-                const label = t(`events.event.${name}`)
-                const known = label !== `events.event.${name}`
-                const source = readString(record.source)
-                return h(
-                  'div',
-                  { key, style: S.event },
-                  h(
-                    'div',
-                    { style: S.eventHead },
-                    h('span', { style: { ...S.mono, fontSize: 11 } }, formatClock(record.ts)),
-                    h(
-                      'strong',
-                      {
-                        style: {
-                          fontSize: 12,
-                          color:
-                            name === 'source.error'
-                              ? 'var(--dsw-alias-state-error-primary)'
-                              : name === 'flow.retried'
-                                ? 'var(--dsw-alias-brand-primary)'
-                                : undefined,
-                        },
-                      },
-                      known ? label : name,
-                    ),
-                    readString(record.flowId) === ''
-                      ? null
-                      : h('span', { style: { ...S.mono, fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } }, record.flowId),
-                  ),
-                  h(
-                    'div',
-                    { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)', display: 'flex', gap: 10, flexWrap: 'wrap' } },
-                    subject === null ? null : h('span', null, `${t('events.subject')}: ${text(subject.kind, '?')} · ${text(subject.id, '-')}`),
-                    readString(record.step) === '' ? null : h('span', null, `${t('events.step')}: ${record.step}`),
-                    readString(record.verdict) === '' ? null : h('span', null, `${t('events.verdict')}: ${record.verdict}`),
-                    readString(record.failureKind) === '' ? null : h('span', null, `${t('events.failureKind')}: ${record.failureKind}`),
-                    readString(record.errorCause) === ''
-                      ? null
-                      : h(
-                          'span',
-                          { style: { color: 'var(--dsw-alias-state-warn-primary)' } },
-                          `${t('events.errorCause')}: ${record.errorCause}`,
-                        ),
-                    source === ''
-                      ? null
-                      : h('span', null, `${t('events.source')}: ${source}`),
-                    name === 'flow.retried' && typeof record.round === 'number'
-                      ? h('span', null, t('events.event.flow.retried.detail', { round: record.round }))
-                      : null,
-                    name === 'source.error'
-                      ? h('span', null, t('events.event.source.error.detail'))
-                      : null,
-                  ),
-                  readString(record.detail) === '' ? null : h('p', { style: { margin: 0, fontSize: 11, overflowWrap: 'anywhere' } }, record.detail),
-                )
-              }),
-            ),
+        h('div', { className: 'fb-src-bar' },
+          h('div', { style: S.row },
+            h('strong', null, t('ui.sources.title')),
+            h('span', { style: S.subtle }, t('ui.sources.count', {
+              active: sources.filter(source => source.enabled === true).length, count: sources.length,
+            })),
+          ),
+          props.editor === null ? action('source.new', () => props.onNew(), false, S.buttonPrimary) : null,
+        ),
+        props.editor === null ? null : h('div', { ref: editorBox }, h(SourceForm, {
+          kind: props.editor.kind, id: props.editor.id, state: props.editor.state,
+          busy: props.editor.busy, workflows: props.workflows,
+          onChange: props.onEditorChange, onKind: props.onEditorKind,
+          onSubmit: props.onEditorSubmit, onCancel: props.onEditorCancel, t,
+        })),
+        sources.length === 0
+          ? h('p', { style: S.notice }, props.state.status === 'loading' ? t('loading') : t('empty'))
+          : h('div', { className: 'fb-src-list' }, sources.map(sourceRow)),
       )
+    }
+
+    function WorkflowStep(props) {
+      const { t, step } = props
+      const target = (value) => value === 'done' ? t('ui.wf.end') : text(value, '—')
+      const branches = step.on_fail
+      const mapped = branches && typeof branches === 'object' && !Array.isArray(branches)
+      const keys = mapped ? Object.keys(branches) : asList(step.on_failKeys).filter(readString)
+      const field = (key, value) => h('div', { key },
+        h('dt', null, t(key)), h('dd', null, value))
+      const permission = step.permission_preset === 'owner-choice'
+        ? t('workflow.choice') : text(step.permission_preset, '—')
+      return h('section', { className: 'fb-wf-detail' },
+        h('strong', null, text(step.name, '—')),
+        h('dl', { className: 'fb-wf-fields' },
+          field('workflow.onPass', target(step.on_pass)),
+          typeof branches === 'string'
+            ? field('workflow.onFail', target(branches))
+            : field(mapped ? 'workflow.onFail' : 'ui.wf.categories',
+              keys.length ? keys.map((key) => h('span', { key, className: 'fb-wf-branch' },
+                key, mapped ? ' → ' + target(branches[key]) : null)) : '—'),
+          field('workflow.maxRuns', (typeof step.max_runs === 'number' ? String(step.max_runs) : '—') +
+            (step.once === true ? ' · ' + t('workflow.once') : '')),
+          field('workflow.timeout', text(step.timeout, '—')),
+          field('workflow.agentPreset', text(step.agent_preset, '—')),
+          field('workflow.permissionPreset', permission),
+          step.retryTarget ? field('ui.wf.retry', readString(step.retryTarget)) : null,
+          typeof step.attempts === 'number' ? field('ui.wf.attempts', step.attempts) : null))
+    }
+
+    // Walk only edges the host actually exposes. File order is not execution order.
+    function workflowPath(entry, steps) {
+      const graph = new Map(steps.map((step) => [step.name, step]))
+      const seen = new Set()
+      let cursor = entry
+      while (cursor !== 'done' && graph.has(cursor) && !seen.has(cursor)) {
+        seen.add(cursor)
+        cursor = graph.get(cursor).on_pass
+      }
+      const hasTarget = (name) => name === 'done' || graph.has(name)
+      const valid = graph.size === steps.length && seen.size > 0 && steps.every((step) =>
+        typeof step.name === 'string' && /^[a-z0-9][a-z0-9_-]*$/.test(step.name) &&
+        hasTarget(step.on_pass) && (typeof step.on_fail === 'string'
+          ? hasTarget(step.on_fail) : Object.values(step.on_fail || {}).every(hasTarget)))
+      return { path: Array.from(seen), other: steps.filter((step) => !seen.has(step.name)), cursor, valid }
+    }
+
+    function WorkflowsTab(props) {
+      const { t, state } = props
+      const workflows = asList(state.data)
+      const [open, setOpen] = React.useState('')
+      if (state.status === 'error') return h('p', { style: S.error }, state.error)
+      if (workflows.length === 0) {
+        return h('p', { style: S.notice }, state.status === 'loading' ? t('loading') : t('empty'))
+      }
+      return h('div', { style: S.list }, workflows.map((workflow, index) => {
+        const name = readString(workflow.name)
+        const steps = asList(workflow.steps).filter((step) => step && typeof step === 'object')
+        const error = readString(workflow.error)
+        const { path, other, cursor, valid } = workflowPath(workflow.entry, steps)
+        const key = name + ':' + index
+        const expanded = open === key
+        const origin = workflow.origin === 'user' ? t('workflow.originUser') : t('workflow.originSystem')
+        const broken = Boolean(error) || !valid || steps.length !== asList(workflow.steps).length ||
+          name !== workflow.name || !/^[a-z0-9][a-z0-9-]*$/.test(name)
+        const enabled = !broken && workflow.enabled === true
+        const canUse = enabled && state.status !== 'loading' && typeof props.onTrigger === 'function'
+        const status = broken ? 'workflow.error' : enabled ? 'workflow.enabled' : 'workflow.disabled'
+        const arrow = h('svg', { width: 20, height: 12, viewBox: '0 0 20 12', 'aria-hidden': true },
+          h('path', { d: 'M1 6h17m-4-4 4 4-4 4', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 }))
+        return h('article', { key, style: S.card, className: 'fb-wf' },
+          h('div', { className: 'fb-wf-head' },
+            h('strong', null, name || '—'),
+            h('span', { className: 'fb-wf-state', style: {
+              color: broken ? 'var(--fb-danger)' : enabled ? 'var(--fb-success)' : 'var(--fb-muted)',
+            } }, t(status)),
+            h('span', null, origin + ' · ' + t('workflow.stepCount', { count: steps.length }))),
+          error ? h('div', { style: S.error }, error) : null,
+          path.length ? h('div', { className: 'fb-wf-map' },
+            h('div', { className: 'fb-wf-path' },
+              h('span', { className: 'fb-wf-label' }, t('ui.wf.path')),
+              path.map((step, position) => h('span', { key: step, className: 'fb-wf-hop' },
+                position ? arrow : null,
+                h('span', { className: position ? 'fb-wf-node' : 'fb-wf-node fb-wf-entry' },
+                  position ? null : h('span', null, t('workflow.entry')), step))),
+              h('span', { className: 'fb-wf-hop' }, arrow,
+                h('span', null, cursor === 'done' ? t('ui.wf.end')
+                  : path.includes(cursor) ? t('ui.wf.back', { name: cursor }) : '—'))),
+            other.length ? h('div', { className: 'fb-wf-path' },
+              h('span', { className: 'fb-wf-label' }, t('ui.wf.other')),
+              other.map((step, i) => h('span', { className: 'fb-wf-node', key: i }, text(step.name, '—')))) : null) : null,
+          h('div', { className: 'fb-wf-actions' },
+            h('button', {
+              type: 'button', style: S.button, 'aria-expanded': expanded, disabled: !steps.length,
+              onClick: () => setOpen(expanded ? '' : key),
+            }, expanded ? t('workflow.hideSteps') : t('workflow.showSteps')),
+            h('button', {
+              type: 'button', className: 'fb-wf-use', disabled: !canUse,
+              style: canUse ? S.buttonPrimary : { ...S.button, ...S.buttonDisabled },
+              onClick: canUse ? () => props.onTrigger(name) : undefined,
+            }, t('ui.wf.use'))),
+          expanded ? steps.map((step, i) => h(WorkflowStep, { key: i, step, t })) : null)
+      }))
+    }
+
+    // A lifecycle state does not imply a successful step. Read only the
+    // current step's verdict, never a previous attempt from another step.
+    function outcomeOf(flow) {
+      if (flow.status !== 'done') return readString(flow.status)
+      const verdict = flow.steps?.[flow.currentStep]?.lastVerdict
+      return verdict === 'failed' || verdict === 'passed' ? verdict : 'done'
+    }
+
+    function causeOf(flow,actions) {
+      if(flow.status!=='waiting_human') return ''
+      const delivery=actions.deliveries[flow.id]
+      return readString(flow.errorCause)||readString(delivery?.errorCause)||readString(actions.causes[flow.id])
+    }
+
+    const glyphs = {
+      flows: 'M5 5l14 7-14 7z',
+      sources: 'M4 5h4m4 0h8M4 12h8m4 0h4M4 19h4m4 0h8M8 3v4m8 3v4m-8 3v4',
+      events: 'M4 5h2m4 0h10M4 12h2m4 0h10M4 19h2m4 0h10',
+      workflows: 'M3 3h7v6H3zM14 15h7v6h-7zM10 6h5q3 0 3 3v6M6 9v6q0 3 3 3h5',
+      running: 'M12 3a9 9 0 1 1-9 9M3 7l1-1m3-2 1-.5M10 8l6 4-6 4z',
+      waiting_human: 'M9 9v6m6-6v6M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0',
+      passed: 'M8 12l3 3 5-6M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0',
+      done: 'M5 4v16M5 5l5-1 6 2 4-1v10l-4 1-6-2-5 1',
+      failed: 'M12 7v6m0 3v.2M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0',
+      abandoned: 'M8 8l8 8m0-8-8 8M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0',
+      open: 'M13 4h7v7M20 4L10 14M9 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-4',
+      search: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',
+      add: 'M5 12h14M12 5v14',
+      clock: 'M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0',
+      next: 'M9 5l7 7-7 7',
+    }
+    function icon(name, size = 16) {
+      return h('svg', {
+        'aria-hidden':true, width:size, height:size, viewBox:'0 0 24 24',
+        fill:'none', stroke:'currentColor', strokeWidth:1.75, strokeLinecap:'round', strokeLinejoin:'round',
+      },h('path',{d:Object.hasOwn(glyphs,name)?glyphs[name]:glyphs.clock}))
+    }
+
+    function statePill(status,t) {
+      const known = ['running','waiting_human','passed','failed','done','abandoned'].includes(status)
+      return h('span',{className:'fb-pill','data-status':known?status:'other'},
+        icon(status,14),t('flow.status.'+(known?status:'other')))
+    }
+
+    function runTitle(flow) {
+      return readString(flow.title) || readString(flow.subject?.id) || readString(flow.id)
+    }
+
+    function sessionAction(flow,props) {
+      const sid=readString(flow.sessionId)
+      return h('button',{
+        id:'flowboard-flow-open-'+flow.id, name:'flowboard.flow.open.'+flow.id, type:'button',
+        className:'fb-action',disabled:!sid, onClick:()=>{ if(sid) props.onOpen(sid) },
+      },icon(sid?'open':'clock',15),props.t(sid?'flow.open':'flow.sessionPending'))
+    }
+
+    function RunDetails({flow,actions}) {
+      const {t,deliveries}=actions
+      const {id,workflow,currentStep,round}=flow
+      const busy=actions.retrying!==''
+      const waiting=flow.status==='waiting_human'
+      const cause=causeOf(flow,actions)
+      const reason=['timeout','report_invalid','report_missing','runner','canceled','source_error','max_runs_exhausted'].includes(cause)
+        ? t('ui.cause.'+cause) : cause||t('flow.noCause')
+      const delivery=deliveries[id]
+      const ledger=flow.steps&&typeof flow.steps==='object'?flow.steps:{}
+      const steps=Object.keys(ledger)
+      if(currentStep&&!steps.includes(currentStep)) steps.push(currentStep)
+      return h('section',{className:'fb-detail','aria-label':t('ui.details')},
+        h('div',{className:'fb-between'},h('span',{className:'fb-caption'},t('ui.details')),statePill(outcomeOf(flow),t)),
+        h('h3',null,runTitle(flow)),
+        h('div',{className:'fb-meta'},icon('workflows',15),text(workflow,'—'),h('span',null,'·'),t('ui.round',{round:round??'—'})),
+        h('div',{className:'fb-commands'},sessionAction(flow,actions),
+          h('button',{id:'flowboard-flow-events-'+id,name:'flowboard.flow.events.'+id,type:'button',
+            className:'fb-secondary',onClick:()=>actions.onFilterEvents(id)},icon('events'),t('ui.timeline'))),
+        waiting?h('section',{className:'fb-help'},
+          h('strong',null,reason),
+          h('p',null,t('ui.advice.'+(['report_missing','timeout','report_invalid'].includes(cause)?cause:'other'))),
+          h('div',{style:S.row},
+            h('button',{type:'button',id:'flowboard-flow-retry-'+id,name:'flowboard.flow.retry.'+id,
+              disabled:busy,style:S.button,title:t('ui.retryHelp'),onClick:()=>{if(!busy) actions.onRetry(id)}},
+              t(actions.retrying===id?'flow.retrying':'flow.retry')),
+            cause==='report_missing'?h('button',{id:'flowboard-model-settings',type:'button',
+              className:'fb-link',onClick:actions.onModelSettings},t('flow.modelSettings')):null),
+          actions.modelSettingsTried&&cause==='report_missing'?h('small',null,t('flow.modelSettingsHint')):null,
+          delivery?h('small',null,deliverySummary(delivery,t),
+            delivery.createdAt?' · '+t('flow.pending.waiting',{duration:formatDuration(Math.max(0,Date.now()-delivery.createdAt))}):null):null
+        ):null,
+        steps.length?h('div',{className:'fb-steps'},h('strong',null,t('ui.steps')),
+          steps.map(name=>{
+            const step=ledger[name]
+            const status=name===currentStep?outcomeOf(flow):readString(step?.lastVerdict)
+            return h('div',{className:'fb-step',key:name},
+              h('span',{'data-status':status},icon(status,17)),h('span',null,name),
+              step?.runs?h('small',null,t('ui.runs',{count:step.runs})):null,
+              h('small',{'data-status':status},['running','waiting_human','passed','failed','done','abandoned'].includes(status)
+                ?t('flow.status.'+status):status||'—'))
+          })):null,
+        h('dl',{className:'fb-facts'},
+          h(Field,{label:t('flow.updated'),value:formatTime(flow.updatedAt)||'—'}),
+          h(Field,{label:t('flow.subject'),value:[flow.subject?.kind,flow.subject?.id].filter(Boolean).join(' · ')||'—'}),
+          h(Field,{label:t('events.flow'),value:h('code',null,id)}),
+          h(Field,{label:t('flow.session'),value:flow.sessionId?h('code',null,flow.sessionId):t('flow.sessionPending')}),
+          waiting?h(Field,{label:t('flow.cause'),value:cause||t('flow.noCause')}):null,
+          waiting?h(Field,{label:t('flow.delivery'),value:deliverySummary(delivery,t)}):null))
+    }
+
+    function FlowsTab(props) {
+      const {t,view,onChange}=props
+      const {query,scope,selected}=view
+      const focusRow=React.useRef(null)
+      React.useEffect(()=>{
+        if(selected&&focusRow.current) focusRow.current.scrollIntoView?.({block:'nearest'})
+      },[selected])
+      const flows=[...asList(props.state.data)].sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0))
+      const matches=(flow,key)=>key==='all'||flow.status===key||
+        (key==='ended'&&['done','abandoned'].includes(flow.status))
+      const term=query.trim().toLowerCase()
+      const list=flows.filter(f=>matches(f,scope)&&(!term||[f.id,f.subject?.kind,f.subject?.id,f.title,f.workflow,f.currentStep,f.sessionId]
+        .some(value=>readString(value).toLowerCase().includes(term))))
+      const current=list.find(f=>f.id===selected)||list[0]
+      if(props.state.status==='error') return h('p',{style:S.error,role:'alert'},props.state.error)
+      return h('div',{className:'fb-runs'},
+        h('div',{className:'fb-tools'},
+          h('div',{className:'fb-filters',role:'group','aria-label':t('ui.status')},
+            ['all','running','waiting_human','ended'].map(key=>h('button',{key,type:'button','data-scope':key,
+              'aria-pressed':key===scope,onClick:()=>onChange({scope:key,selected:''})},
+              t('ui.'+key),h('span',null,flows.filter(f=>matches(f,key)).length)))),
+          h('label',{className:'fb-search'},icon('search'),
+            h('input',{...controlIdentity('runs','query'),type:'search',value:query,placeholder:t('ui.search'),
+              'aria-label':t('ui.search'),onChange:e=>onChange({query:e.target.value,selected:''})}))),
+        props.notice?h('p',{className:'fb-note',role:'status'},props.notice):null,
+        !current?h('div',{className:'fb-empty'},icon('search',26),
+          h('strong',null,t(props.state.status==='loading'?'loading':flows.length?'ui.noMatches':'ui.noRuns')),
+          flows.length?h('button',{className:'fb-link',type:'button',onClick:()=>onChange({scope:'all',query:'',selected:''})},t('events.clear')):null):
+        h('div',{className:'fb-layout'},
+          h('div',{className:'fb-stack'},
+            h('div',{className:'fb-between fb-caption'},t('ui.recent'),h('span',{className:'fb-meta'},icon('clock',13),t('ui.latest'))),
+            list.map(flow=>{
+              const status=outcomeOf(flow)
+              const active=flow.id===current.id
+              const cause=causeOf(flow,props)
+              const subject=runTitle(flow)
+              const secondary=readString(flow.workflow)||'—'
+              return h('div',{key:flow.id,className:'fb-row','data-active':active,'data-fold':active&&view.fold===true},
+                h('button',{type:'button',className:'fb-run','data-run':flow.id,'aria-pressed':active,ref:active?focusRow:null,
+                  onClick:event=>{
+                    const row=event.currentTarget
+                    const narrow=row?.closest?.('.fb-panel')?.clientWidth<=780
+                    onChange({selected:flow.id,fold:narrow&&active&&!view.fold})
+                    if(narrow) requestAnimationFrame(()=>row.scrollIntoView({block:'start'}))
+                  }},
+                  h('span',{className:'fb-mark','data-status':status},icon(status,19)),
+                  h('span',{className:'fb-description'},
+                    h('strong',{title:subject},subject),
+                    h('span',{className:'fb-meta'},h('span',{title:secondary},secondary),
+                      flow.currentStep?icon('next',11):null,flow.currentStep?h('span',null,flow.currentStep):null,
+                      flow.status==='waiting_human'&&cause?h('span',{'data-status':'waiting_human'},t('ui.cause.'+cause)==='ui.cause.'+cause?cause:t('ui.cause.'+cause)):null)),
+                  h('span',{className:'fb-end'},statePill(status,t),
+                    h('time',{title:formatTime(flow.updatedAt)},formatTime(flow.updatedAt).replace(/^\d{4}[\/.-]/,'')||'—'))),
+                active?h(RunDetails,{flow,actions:props}):null)
+            }))))
+    }
+
+
+    function EventsTab(props) {
+      const {t,filter}=props
+      const activeId=filter.trim()
+      const records=asList(props.state.data).filter(item=>!activeId||item.flowId===activeId)
+      const active=props.flows.find(f=>f.id===activeId)
+      const subject=active?.subject||records.find(r=>r.subject)?.subject
+      return h('div',{className:'fb-events'},
+        h('div',{className:'fb-tools'},
+          h('label',{className:'fb-search'},icon('search'),
+            h('input',{...controlIdentity('events','filter'),type:'search',value:filter,
+              'aria-label':t('events.filter'),placeholder:t('events.filter'),onChange:e=>props.onFilter(e.target.value)})),
+          filter?h('button',{type:'button',className:'fb-link',onClick:()=>props.onFilter('')},t('events.clear')):null,
+          h('label',{className:'fb-meta',style:{marginInlineStart:'auto'}},
+            h('input',{...controlIdentity('events','autoScroll'),type:'checkbox',checked:props.autoScroll,
+              onChange:e=>props.onAutoScroll(e.target.checked)}),t('events.autoScroll')),
+          h('small',null,t('events.limit',{count:EVENT_LIMIT}))),
+        activeId?h('div',{className:'fb-context'},
+          h('div',null,h('strong',null,subject?.id||activeId),h('div',{className:'fb-meta'},subject?.kind,active?.workflow,
+            subject?.id?h('code',null,activeId):null)),
+          active?h('button',{type:'button',className:'fb-secondary',onClick:()=>props.onViewRun(active.id)},t('ui.details')):null,
+          active?sessionAction(active,props):null):null,
+        props.notice?h('p',{role:'status',className:'fb-note'},props.notice):null,
+        props.state.status==='error'?h('p',{style:S.error,role:'alert'},props.state.error):
+        !records.length?h('p',{className:'fb-empty'},t(props.state.status==='loading'?'loading':'events.empty')):
+          h('ol',{ref:props.scrollRef,className:'fb-track',onScroll:event=>props.onScroll(event.target)},
+            records.map((r,index)=>{
+              const name=readString(r.event)
+              const key='events.event.'+name
+              const status=r.verdict||({'flow.waiting_human':'waiting_human','source.error':'failed',
+                'flow.done':'done','flow.started':'running','flow.retried':'running','flow.abandoned':'abandoned'})[name]||''
+              const detail=readString(r.detail)
+              const extra=[['source',r.source],['failureKind',r.failureKind],['errorCause',r.errorCause]].filter(pair=>pair[1])
+              return h('li',{key:[r.ts,r.flowId,index].join('-')},
+                h('time',{title:formatTime(r.ts)},formatClock(r.ts)),
+                h('span',{className:'fb-pin','data-status':status},icon(status,16)),
+                h('div',null,
+                  h('div',{className:'fb-line'},
+                    h('strong',null,t(key)===key?name:t(key)),
+                    r.step?h('code',null,r.step):null,
+                    ['passed','failed'].includes(r.verdict)?statePill(r.verdict,t):readString(r.verdict),
+                    !activeId&&r.flowId?h('button',{type:'button',className:'fb-link',
+                      onClick:()=>props.onFilter(r.flowId)},r.flowId):null),
+                  !activeId&&r.subject?h('div',{className:'fb-meta'},[r.subject.kind,r.subject.id].filter(Boolean).join(' · ')):null,
+                  extra.length?h('div',{className:'fb-meta'},extra.map(([k,v])=>h('span',{key:k},t('events.'+k)+' · '+v))):null,
+                  name==='flow.retried'&&typeof r.round==='number'?h('small',null,t(key+'.detail',{round:r.round})):null,
+                  name==='source.error'?h('small',null,t(key+'.detail')):null,
+                  detail?h('div',{className:'fb-meta'},detail):null))
+            })))
     }
 
     /* ------------------------------------------------------------------ *
@@ -2961,7 +2897,24 @@ window.__ModuleLoader__.load({
       const t = typeof props.t === 'function' ? props.t : (key, params) => fallbackTranslate(key, params)
       const [modelSettingsTried, setModelSettingsTried] = React.useState(false)
 
-      const [tab, setTab] = React.useState('sources')
+      const [tab, setTab] = React.useState('flows')
+      const [trigger,setTrigger]=React.useState(null)
+      const [view,setView]=React.useState({scope:'all',query:'',selected:''})
+      const flowSeq=React.useRef(0)
+      const eventSeq=React.useRef(0)
+      function selectTab(name) {
+        if(name!=='sources') setTrigger(null)
+        setFlowNotice('')
+        setTab(name)
+      }
+      function showTrigger(workflow) {
+        setTrigger(last=>({seq:(last?.seq??0)+1,workflow}))
+        selectTab('sources')
+      }
+      function showRun(id) {
+        setView({scope:'all',query:id,selected:id})
+        selectTab('flows')
+      }
       const [sources, setSources] = React.useState({ status: 'loading', data: [], error: '' })
       const [workflows, setWorkflows] = React.useState({ status: 'loading', data: [], error: '' })
       const [flows, setFlows] = React.useState({ status: 'loading', data: [], error: '' })
@@ -3059,16 +3012,17 @@ window.__ModuleLoader__.load({
       /**
        * Load the flow list.
        *
-       * The failure cause of a flow waiting for a human is not part of the
+       * Older hosts omit the cause of a waiting flow from the
        * flow view; it is recorded in the audit trail. When a flow waits, the
        * tail is read as well, so the panel can say why it waits.
        *
        * @returns {Promise<void>} resolves once the answer was applied
        */
       const loadFlows = React.useCallback(async () => {
+        const seq=++flowSeq.current
         try {
           const data = await apiGet('/flows')
-          if (!aliveRef.current) return
+          if (!aliveRef.current||seq!==flowSeq.current) return
           const list = asList(data)
           setFlows({ status: 'ready', data: list, error: '' })
           const waiting = list.filter((flow) => text(flow.status, '') === 'waiting_human' && text(flow.id, '') !== '')
@@ -3077,36 +3031,33 @@ window.__ModuleLoader__.load({
             setDeliveries({})
             return
           }
-          try {
-            const records = asList(await apiGet('/events', { limit: EVENT_LIMIT }))
-            const collected = {}
-            for (const record of records) {
-              const flowId = text(record.flowId, '')
-              const cause = text(record.errorCause, '')
-              if (flowId === '' || cause === '') continue
-              collected[flowId] = cause
-            }
-            if (aliveRef.current) setCauses(collected)
-          } catch {
-            // The flow list is the primary answer; a missing cause is not
-            // worth failing the tab over.
+          // Older hosts need the audit fallback. Never use a cause belonging
+          // to another round or a previous step.
+          const causes=Object.create(null)
+          if(waiting.some(flow=>!flow.errorCause)){
+            try{
+              const records=asList(await apiGet('/events',{limit:EVENT_LIMIT}))
+              for(const record of records){
+                const target=waiting.find(f=>f.id===record.flowId)
+                if(!target||record.round!==target.round||record.step!==target.currentStep) continue
+                if(record.event==='flow.waiting_human') causes[target.id]=readString(record.errorCause)
+              }
+            }catch{ /* Optional on older hosts. */ }
           }
-          // The Delivery summary tells the human how often the same
-          // question has been asked. It is a supplement, not the answer.
+          if(!aliveRef.current||seq!==flowSeq.current) return
+          setCauses(causes)
+          const next=Object.create(null)
           try {
-            const list2 = asList(await apiGet('/deliveries'))
-            const collected2 = {}
-            for (const delivery of list2) {
-              const flowId = text(delivery.flowId, '')
-              if (flowId === '') continue
-              collected2[flowId] = delivery
+            const history=asList(await apiGet('/deliveries'))
+            for(const item of history) {
+              const f=waiting.find(flow=>flow.id===item.flowId)
+              if(!f||item.closedAt||item.round!==f.round||item.step!==f.currentStep) continue
+              if(!next[f.id]||item.updatedAt>=next[f.id].updatedAt) next[f.id]=item
             }
-            if (aliveRef.current) setDeliveries(collected2)
-          } catch {
-            // A missing Delivery summary is not worth failing the tab over.
-          }
+          }catch{ /* Do not retain stale summaries. */ }
+          if(aliveRef.current&&seq===flowSeq.current) setDeliveries(next)
         } catch (error) {
-          failed(setFlows, error)
+          if(seq===flowSeq.current) failed(setFlows, error)
         }
       }, [])
 
@@ -3117,12 +3068,13 @@ window.__ModuleLoader__.load({
        * @returns {Promise<void>} resolves once the answer was applied
        */
       const loadEvents = React.useCallback(async (flowId) => {
+        const seq=++eventSeq.current
         try {
           const data = await apiGet('/events', { limit: EVENT_LIMIT, flowId })
-          if (!aliveRef.current) return
+          if (!aliveRef.current||seq!==eventSeq.current) return
           setEvents({ status: 'ready', data: asList(data), error: '' })
         } catch (error) {
-          failed(setEvents, error)
+          if(seq===eventSeq.current) failed(setEvents, error)
         }
       }, [])
 
@@ -3440,8 +3392,11 @@ window.__ModuleLoader__.load({
        * @returns {void}
        */
       function filterEvents(flowId) {
+        setEvents({status:'loading',data:[],error:''})
         setEventFilter(flowId)
-        setTab('events')
+        autoScrollRef.current=true
+        setAutoScroll(true)
+        selectTab('events')
       }
 
       /**
@@ -3471,6 +3426,7 @@ window.__ModuleLoader__.load({
       if (tab === 'sources') {
         content = h(SourcesTab, {
           state: sources,
+          trigger, onViewRun:showRun,
           workflows: workflowNames,
           editor,
           testResults,
@@ -3496,10 +3452,10 @@ window.__ModuleLoader__.load({
           content,
         )
       } else if (tab === 'workflows') {
-        content = h(WorkflowsTab, { state: workflows, t })
+        content = h(WorkflowsTab, { state: workflows, t, onTrigger:showTrigger })
       } else if (tab === 'flows') {
         content = h(FlowsTab, {
-          state: flows,
+          state: flows, view, onChange:patch=>setView(prev=>({...prev,fold:false,...patch})),
           causes,
           deliveries,
           retrying,
@@ -3514,9 +3470,9 @@ window.__ModuleLoader__.load({
         })
       } else {
         content = h(EventsTab, {
-          state: events,
+          state: events, flows:asList(flows.data), onViewRun:showRun, onOpen:openSession, notice:flowNotice,
           filter: eventFilter,
-          onFilter: setEventFilter,
+          onFilter: value=>{setEvents({status:'loading',data:[],error:''});setEventFilter(value)},
           autoScroll,
           onAutoScroll: (value) => {
             autoScrollRef.current = value
@@ -3528,18 +3484,14 @@ window.__ModuleLoader__.load({
         })
       }
 
-      return h(
-        'div',
-        { style: S.root },
-        h(
-          'header',
-          { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
-          h('h2', { style: S.heading }, t('title')),
-          h('p', { style: S.subtle }, t('intro')),
-        ),
-        h(TabBar, { tab, onSelect: setTab, t }),
-           h('div', { style: S.body }, content),
-      )
+      return h('div',{className:'fb-panel','data-flowboard-ui':'0.1.6'},
+        h('style',null,PANEL_CSS),
+        h('div',{className:'fb-frame'},
+          h('div',{className:'fb-top'},
+            h('div',{className:'fb-headline'},h('div',{className:'fb-logo'},h(FlowboardIcon,{size:22})),h('h2',null,t('title'))),
+            h('button',{className:'fb-action',type:'button',onClick:()=>showTrigger('')},icon('add',17),t('trigger.heading'))),
+          h(TabBar,{tab,onSelect:selectTab,t}),
+          h('div',{key:tab,className:'fb-body',role:'tabpanel','aria-label':t('tab.'+tab)},content)))
     }
 
     /**

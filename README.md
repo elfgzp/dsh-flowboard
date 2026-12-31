@@ -3,7 +3,8 @@
 Event-driven workflow board for DeepSeek Harness (DSH) · 事件驱动的工作流调度面板
 
 > 每个事件按规则触发流程。每一步由 DSH 原生会话执行，结构化回执决定下一步。
-> 左侧栏独立入口管理「检测来源 / 固定工作流 / 运行中 / 事件」，实际执行全部落在 DSH 原生会话列表中。
+> 0.1.6 首屏展示最近运行，可筛选待处理项，直接打开会话、事件轨迹或工作流步骤。
+> 左侧栏独立入口管理「运行记录 / 工作流 / 来源 / 事件」，实际执行全部落在 DSH 原生会话列表中。
 
 ```
 DetectionSource → 去重 / Subject 压缩 → FlowSpec 确定性状态机
@@ -195,7 +196,7 @@ curl -X POST http://127.0.0.1:<port>/flowboard/ingest \
 | 审计里有 `flow.step_started`，但**原生会话列表里没有对应会话** | `index.js` 没在 `ctx.webhookRuntime` 注册 `kind: 'dsh-flowboard'` 的规则，dispatch 被静默丢弃 | 注册规则，`run()` 把交付事件映射成 `WebhookSessionRequest` |
 | 事件里带了 `model`，但**会话仍用默认模型** | `model` 没进事件契约，执行器也没转发到 `WebhookSessionRequest` | 事件契约加可选 `model`；步骤级 model 优先于事件级 |
 | 步骤跑完了却**没有回执**，流程一直挂在 `running` | 漏交回执原先不可达：没有 `turn/end` 判定 | 监听 `turn/end`（只认 `completed`/`error`/`max-tokens`）→ `report_missing` → 转人工 |
-| 流程 `waiting_human`，但**面板看不到要人处理什么** | 账本里没有 Delivery 通道 | 账本增 `deliveries`，新增 `GET /flowboard/api/deliveries`，面板「运行中」Tab 显示摘要 |
+| 流程 `waiting_human`，但**面板看不到要人处理什么** | 账本里没有 Delivery 通道 | 账本增 `deliveries`，新增 `GET /flowboard/api/deliveries`，面板「运行记录」页 显示摘要 |
 | 新建来源报**「必须只引用环境变量」**，来源被禁用 | 凭据形状的字段（`token` / `secret` / `password` / `apiKey` / `authorization`）里写了字面量 | 改成 `tokenEnv: "NAME"` 或 `tokenHeader: { "name": "…", "env": "NAME" }`，只写变量名 |
 | `http-poll` 源**一直 401**，面板显示 `http_status` | 凭据的环境变量没设、设了空值，或它不在请求头里 | 检查变量是否已导出；需要自定义头就写 `tokenHeader: { "name": "x-…-token", "env": "NAME" }`；注意请求只发到 `url` 的精确 origin |
 | `fs-watch` 源**不触发**，面板显示 `degraded` 或一直没事件 | 目录不存在或被拒绝（`/` 与家目录根需 `allowBroadWatch: true`）、filter 没匹配上、或改动都落在同一个防抖窗口里被合并了 | 面板「测试」按钮只读探针会报出原因；确认 `watch` 指向存在的绝对路径、`filter` 用的是 `**/*.md` 这类 glob；`debounceMs` / `maxWaitMs` 决定一次改动多久后才算一个事件 |
