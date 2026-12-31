@@ -1274,6 +1274,9 @@ window.__ModuleLoader__.load({
         if (path === '/trigger' && settings.body?.hostPermission) headers['x-flowboard-owner-permission'] = '1'
         init.body = JSON.stringify(settings.body)
       }
+      if (method === 'GET' && typeof globalThis.AbortSignal?.timeout === 'function') {
+        init.signal = globalThis.AbortSignal.timeout(45000)
+      }
       const response = await fetch(apiUrl(path, settings.query), init)
       let payload = null
       try {
@@ -2791,7 +2794,7 @@ window.__ModuleLoader__.load({
           h('div',{className:'fb-filters',role:'group','aria-label':t('ui.status')},
             ['all','running','waiting_human','ended'].map(key=>h('button',{key,type:'button','data-scope':key,
               'aria-pressed':key===scope,onClick:()=>onChange({scope:key,selected:''})},
-              t('ui.'+key),h('span',null,flows.filter(f=>matches(f,key)).length)))),
+              t('ui.'+key),h('span',null,props.state.status==='loading'?'…':flows.filter(f=>matches(f,key)).length)))),
           h('label',{className:'fb-search'},icon('search'),
             h('input',{...controlIdentity('runs','query'),type:'search',value:query,placeholder:t('ui.search'),
               'aria-label':t('ui.search'),onChange:e=>onChange({query:e.target.value,selected:''})}))),
@@ -3089,15 +3092,26 @@ window.__ModuleLoader__.load({
 
       // The poll loop. One tab pulls at a time; the tab bar decides which.
       React.useEffect(() => {
-        const tick = () => {
-          if (tab === 'sources') void loadSources()
-          else if (tab === 'workflows') void loadWorkflows()
-          else if (tab === 'flows') void loadFlows()
-          else void loadEvents(eventFilter)
+        // A healthy remote read can take longer than one interval. Skip
+        // ticks while it is pending, or sequence checks discard every reply.
+        let pending = false
+        let stopped = false
+        const tick = async () => {
+          if (pending || stopped) return
+          pending = true
+          try {
+            if (tab === 'sources') await loadSources()
+            else if (tab === 'workflows') await loadWorkflows()
+            else if (tab === 'flows') await loadFlows()
+            else await loadEvents(eventFilter)
+          } finally {
+            pending = false
+          }
         }
-        tick()
+        void tick()
         const timer = setInterval(tick, POLL_INTERVAL_MS)
         return () => {
+          stopped = true
           clearInterval(timer)
         }
       }, [tab, eventFilter, loadSources, loadWorkflows, loadFlows, loadEvents])
@@ -3484,7 +3498,7 @@ window.__ModuleLoader__.load({
         })
       }
 
-      return h('div',{className:'fb-panel','data-flowboard-ui':'0.1.6'},
+      return h('div',{className:'fb-panel','data-flowboard-ui':'0.1.7'},
         h('style',null,PANEL_CSS),
         h('div',{className:'fb-frame'},
           h('div',{className:'fb-top'},

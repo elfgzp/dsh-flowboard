@@ -324,6 +324,7 @@ async function renderPanel(options) {
     document: undefined,
     fetch: async (url, init) => {
       const pathname = new URL(url).pathname
+      if (settings.beforeRead) await settings.beforeRead(pathname)
       let data = []
       if (pathname.endsWith('/sources')) { polls += 1; data = sources }
       else if (pathname.endsWith('/permission-default')) data = settings.hostPermission
@@ -341,6 +342,7 @@ async function renderPanel(options) {
   // install the mock there instead of touching the test runner's globals.
   Object.assign(plugin.globals, sandboxGlobal)
   Object.assign(loadClient.lastSandbox, { fetch: sandboxGlobal.fetch })
+  if (settings.onTick) loadClient.lastSandbox.setInterval = settings.onTick
 
   let tree
   try {
@@ -676,4 +678,31 @@ test('a failed historical step alone cannot label the current step as failed',as
   const row=findAll(view.tree,n=>n.props?.['data-run']==='d')[0]
   assert.ok(texts(row).includes('已通过'))
   assert.ok(!texts(row).includes('未通过'))
+})
+
+test('a slow first run list survives multiple refresh ticks', async t => {
+  let tick, release
+  let reads = 0
+  const slow = new Promise(resolve => { release = resolve })
+  const view = await renderPanel({
+    flows: [{ id:'delayed', status:'running', round:1 }],
+    onTick: callback => { tick = callback },
+    beforeRead: path => {
+      if (path.endsWith('/flows')) {
+        reads += 1
+        return slow
+      }
+    },
+  })
+  t.after(() => disposePanel(view))
+  const initialReads = reads
+  tick()
+  tick()
+  assert.equal(reads, initialReads, 'the next poll must not supersede an unfinished read')
+  release()
+  await new Promise(resolve => setImmediate(resolve))
+  await tick()
+  assert.equal(reads, initialReads + 1, 'polling resumes after settlement')
+  const result = view.react.render(view.plugin.panel, {t:view.t})
+  assert.equal(findAll(result, n => n.props?.['data-run'] === 'delayed').length, 1)
 })
