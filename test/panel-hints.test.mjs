@@ -322,10 +322,12 @@ async function renderPanel(options) {
     location: { origin: 'http://localhost' },
     navigator: settings.navigator ?? {},
     document: undefined,
-    fetch: async (url) => {
+    fetch: async (url, init) => {
       const pathname = new URL(url).pathname
       let data = []
       if (pathname.endsWith('/sources')) { polls += 1; data = sources }
+      else if (pathname.endsWith('/permission-default')) data = settings.hostPermission
+      else if (pathname.endsWith('/trigger')) settings.submissions?.push(init)
       else if (pathname.endsWith('/source-kinds')) data = []
       else if (pathname.endsWith('/workflows')) data = []
       else if (pathname.endsWith('/flows')) data = []
@@ -612,4 +614,31 @@ test('O7: Copy JSON uses the clipboard, and falls back to selecting the <pre>', 
   clickPreviewButton(noClipboardTree, zh.panel['source.previewCopy'])
   const fallback = noClipboard.react.render(noClipboard.plugin.panel, { t: noClipboard.t })
   assert.ok(texts(fallback).includes(zh.panel['source.previewCopyFallback']))
+})
+
+test('manual permission choice previews the actual preset, is unchecked by default and clears after one submit', async t => {
+  const submissions = []
+  const hostPermission = {name:'demo-workspace',sandbox:'workspace-write',approval:'ask'}
+  const view = await renderPanel({hostPermission,submissions})
+  t.after(() => disposePanel(view))
+  // Mount effects in the Sources tab as well as those of the panel shell.
+  renderComponent = view.react.render
+  const draw = () => view.react.render(view.plugin.panel,{t:view.t})
+  texts(draw())
+  await new Promise(resolve => setImmediate(resolve))
+  const box = () => findAll(draw(),el => el.props?.name === 'hostPermission')[0]
+  const send = async () => {
+    const form = findAll(draw(),el => el.type === 'form' && findAll(el,v => v.props?.name === 'hostPermission').length)[0]
+    await form.props.onSubmit({preventDefault(){}})
+  }
+  assert.match(texts(draw()).join(' '),/demo-workspace.*workspace-write.*ask/)
+  assert.equal(box().props.checked,false)
+  box().props.onChange({target:{checked:true}})
+  await send()
+  assert.deepEqual(JSON.parse(submissions[0].body).hostPermission,hostPermission)
+  assert.equal(submissions[0].headers['x-flowboard-owner-permission'],'1')
+  assert.equal(box().props.checked,false)
+  await send()
+  assert.equal(JSON.parse(submissions[1].body).hostPermission,undefined)
+  assert.equal(submissions[1].headers['x-flowboard-owner-permission'],undefined)
 })

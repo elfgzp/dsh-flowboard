@@ -420,9 +420,10 @@ export function createScheduler(deps = {}) {
    *
    * @param {unknown} raw - the raw event
    * @param {string} sourceId - the source that produced it
+   * @param {object} definition - the scheduler-owned source configuration
    * @returns {Promise<object>} the outcome
    */
-  async function ingest(raw, sourceId) {
+  async function ingest(raw, sourceId, definition) {
     const normalized = tryNormalizeEvent(raw)
     if (!normalized.ok) {
       await auditRecord({
@@ -433,7 +434,8 @@ export function createScheduler(deps = {}) {
       return { status: 'ignored', reason: 'invalid_event' }
     }
     try {
-      return await executor.handleEvent(normalized.event)
+      const scheduled = definition?.id === sourceId ? definition : undefined
+      return await executor.handleEvent(normalized.event, { scheduled })
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)
       warn(`the event from the source "${sourceId}" could not be handled: ${detail}`)
@@ -519,7 +521,7 @@ export function createScheduler(deps = {}) {
 
       const events = Array.isArray(result.events) ? result.events : []
       for (const event of events) {
-        await ingest(event, entry.id)
+        await ingest(event, entry.id, entry.def)
       }
       return { status: 'ok', events: events.length }
     } catch (error) {
@@ -774,7 +776,7 @@ export function createScheduler(deps = {}) {
       onEvent: (event, definition) => {
         const id = readString(definition?.id) ?? ''
         watchErrors.delete(id)
-        track(ingest(event, id))
+        track(ingest(event, id, definition))
       },
       onError: (error, definition) => {
         const id = readString(definition?.id) ?? ''

@@ -1151,3 +1151,51 @@ test('a retryTarget sends a product failure back to the named step, bounded by a
   assert.equal(store.state.flows[started.flowId].retryTarget, null)
   assert.equal(store.state.flows[started.flowId].attempts, null)
 })
+
+test('host permissions stay inside the selected workspace and honor explicit step and source restrictions', async () => {
+  for (const variant of ['same','pinned','source','moved','changed','absent']) {
+    const spec = structuredClone(SPEC)
+    spec.steps.review.permission_preset = 'owner-choice'
+    spec.steps.fix.permission_preset = variant === 'pinned' ? 'read-only' : 'owner-choice'
+    if (variant === 'moved') spec.steps.fix.workspace_path = '/tmp/other'
+    if (variant === 'source') spec.steps.fix.permission_preset = 'workspace-write'
+    const hostPermission = {name:'demo',sandbox:'workspace-write',approval:'ask'}
+    const ctx = {permissionPresets:{defaultPreset:'demo',resolve:() => ({...hostPermission})}}
+    const flows = new Map([[spec.name,spec]])
+    const {store,audit,runtime} = createFixture({flows})
+    const open = () => createExecutor({store,audit,flows,ctx,webhookRuntime:runtime})
+    const event = makeEvent(variant === 'source' ? {permissionPreset:'read-only'} : {})
+    const started = await open().handleEvent(event,{hostPermission})
+    assert.equal(runtime.deliveries[0].event.permissionPreset,variant === 'source' ? 'read-only' : 'demo')
+    if (variant === 'changed') ctx.permissionPresets.resolve = () => ({sandbox:'danger-full-access',approval:'never'})
+    if (variant === 'absent') delete ctx.permissionPresets
+    await open().onReceipt({
+      token:started.runToken,flowId:started.flowId,step:'review',round:1,sessionId:'session-demo',
+      receipt:{verdict:'passed',summary:'done',failed_cases:[]},
+    })
+    assert.equal(runtime.deliveries[1].event.permissionPreset,variant === 'same' ? 'demo' : 'read-only',variant)
+  }
+})
+
+test('a directory watch requires its exact registered target and rechecks authorization on continuation', async () => {
+  const spec = structuredClone(SPEC)
+  for (const step of Object.values(spec.steps)) step.permission_preset = 'owner-choice'
+  const flows = new Map([[spec.name,spec]])
+  const {store,audit,runtime} = createFixture({flows})
+  const source = {id:'docs-watch',kind:'fs-watch',watch:WORKSPACE+'/inbox',workflow:spec.name,workspacePath:WORKSPACE}
+  const rule = {id:source.id,kind:source.kind,target:source.watch,workflow:spec.name,workspacePath:WORKSPACE}
+  const ctx = {permissionPresets:{defaultPreset:'demo',resolve:()=>({sandbox:'workspace-write',approval:'ask'})}}
+  const hostPermissionSources = [rule]
+  const executor = createExecutor({store,audit,flows,ctx,hostPermissionSources,webhookRuntime:runtime})
+  const event = makeEvent({source:source.id,kind:'docs'})
+  const started = await executor.handleEvent(event,{scheduled:source})
+  assert.equal(runtime.deliveries[0].event.permissionPreset,'demo')
+  hostPermissionSources.length = 0
+  await executor.onReceipt({token:started.runToken,flowId:started.flowId,step:'review',round:1,
+    sessionId:'session-demo',receipt:{verdict:'passed',summary:'done',failed_cases:[]}})
+  assert.equal(runtime.deliveries[1].event.permissionPreset,'read-only')
+  hostPermissionSources.push({...rule,target:WORKSPACE+'/other'})
+  await executor.handleEvent(makeEvent({source:source.id,kind:'docs',deliveryId:'other',subject:{kind:'docs',id:'other'}}),
+    {scheduled:source})
+  assert.equal(runtime.deliveries[2].event.permissionPreset,'read-only')
+})

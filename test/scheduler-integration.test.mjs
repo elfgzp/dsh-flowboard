@@ -423,6 +423,7 @@ test('the assembly keeps the injected services', async () => {
   const module = await import('../index.js')
   assert.deepEqual(module.inject, [
     'webhookRuntime',
+    'permissionPresets',
     'webServer',
     'connection',
     'connection.authentication',
@@ -550,4 +551,87 @@ test('a saved workflow override changes the entry step of the next event without
     fs.rmSync(home, { recursive: true, force: true })
     fs.rmSync(customDir, { recursive: true, force: true })
   }
+})
+
+const hostChoice = { name: 'project', sandbox: 'workspace-write', approval: 'ask' }
+function permissionHost(t, config = {}, sources = []) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'flowboard-permission-'))
+  const { ctx, effects, deliveries } = createHost()
+  if (sources.length) writeSourcesConfig(home, sources)
+  ctx.get = name => name === 'dshHomePath' ? () => home : undefined
+  ctx.permissionPresets = {
+    defaultPreset: hostChoice.name,
+    resolve(name) {
+      if (name !== hostChoice.name) throw new Error('not installed')
+      return { sandbox: hostChoice.sandbox, approval: hostChoice.approval }
+    },
+  }
+  const requests = []
+  ctx.webhookRuntime.dispatch = delivery => {
+    deliveries.push(delivery)
+    requests.push(ctx.webhookRuntime.rule.run(structuredClone(delivery), new AbortController().signal))
+  }
+  apply(ctx, { ingestToken: 'fixture', ...config })
+  t.after(() => {
+    for (const effect of effects.reverse()) effect.wrapped()
+    fs.rmSync(home, { recursive: true, force: true })
+  })
+  const call = async (route, body, headers = {}) => {
+    const response = fakeResponse()
+    const url = route === 'ingest' ? '/flowboard/ingest' : '/flowboard/api/' + route
+    const api = ctx.webServer.routes.find(r => url.startsWith(r.path))
+    await api.handler(fakeRequest(body ? 'POST' : 'GET', url, {body, headers}), response)
+    return {status:response.status,...response.json()}
+  }
+  return {ctx,call,deliveries,requests,home}
+}
+
+test('only an owner can opt a new verify-loop/check into the current host preset', async t => {
+  const {ctx,call,requests,deliveries} = permissionHost(t)
+  const headers = {'x-flowboard-owner-permission':'1'}
+  const body = {subjectKind:'issue',subjectId:'first',prompt:'inspect',title:'review',
+    workflow:'verify-loop',workspacePath:'/tmp/flowboard-workspace'}
+  assert.deepEqual((await call('permission-default')).data,hostChoice)
+  assert.equal((await call('trigger',body)).status,200)
+  assert.equal(requests[0].permissionPreset,'read-only')
+  const choice = {...body,hostPermission:hostChoice}
+  assert.equal((await call('trigger',choice,headers)).data.outcome.status,'merged')
+  assert.equal(requests.length,1)
+  choice.subjectId = 'second'
+  assert.equal((await call('trigger',choice)).status,403)
+  assert.equal((await call('trigger',choice,headers)).status,200)
+  assert.equal(requests[1].permissionPreset,'project')
+  assert.equal(ctx.webhookRuntime.rule.run(structuredClone(deliveries[1]),new AbortController().signal),null)
+  ctx.permissionPresets.resolve = () => ({sandbox:'danger-full-access',approval:'never'})
+  assert.equal((await call('trigger',choice,headers)).status,409)
+  ctx.permissionPresets.defaultPreset = 'auto'
+  assert.equal((await call('permission-default')).status,409)
+  ctx.connection.admit = () => ({peer:{principal:{kind:'agent'}}})
+  assert.equal((await call('permission-default')).status,403)
+  assert.equal((await call('trigger',choice,headers)).status,403)
+  assert.equal(requests.length,2)
+})
+
+test('only a nominated scheduler can inherit; callback input, another polling URL and explicit read-only cannot', async t => {
+  useMockTimers(t)
+  let count = 0
+  useLocalFetch(t,url => createFetch({data:{items:[{id:String(++count),title:'inspect'}]}}).impl(url))
+  const rule = {id:'poll-1',kind:'http-poll',workflow:'verify-loop',
+    workspacePath:'/tmp/flowboard-workspace',target:pollSource().url}
+  const scheduled = [pollSource({workflow:'verify-loop'}),
+    pollSource({id:'poll-2',workflow:'verify-loop',permissionPreset:'read-only',subjectKind:'second'}),
+    pollSource({id:'poll-3',workflow:'verify-loop',url:'https://example.test/other',subjectKind:'third'})]
+  const {call,requests,deliveries} = permissionHost(t,{
+    hostPermissionSources:scheduled.map(s=>({...rule,id:s.id})),
+  },scheduled)
+  await settle()
+  mock.timers.tick(5000)
+  await settleUntil(()=>requests.length===3)
+  assert.deepEqual(Object.fromEntries(deliveries.map((d,i)=>[d.source,requests[i].permissionPreset])),
+    {'poll-1':'project','poll-2':'read-only','poll-3':'read-only'})
+  const inbound = {kind:'http-poll',source:'poll-1',workflow:rule.workflow,workspacePath:rule.workspacePath,
+    deliveryId:'external',title:'check',prompt:'review',subject:{kind:'test',id:'external'},
+    hostPermission:hostChoice,permissionPreset:'project'}
+  assert.equal((await call('ingest',inbound,{'x-flowboard-token':'fixture'})).status,202)
+  assert.equal(requests.at(-1).permissionPreset,'read-only')
 })

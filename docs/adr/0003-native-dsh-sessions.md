@@ -90,7 +90,7 @@
 - 含义：面板 API 的准入栅栏如果走 `connection.admit()`，缺这个注入就是必然 503，
   且失败发生在路由层、报错文案与根因相距很远。
 
-因此本插件的注入列表是六项：
+因此早期版本的注入列表是六项：
 `['webhookRuntime', 'webServer', 'connection', 'connection.authentication', 'credentials', 'tools']`。
 `credentials` 同时让 core 能向第三方来源适配器提供 `resolveCredential()` 回调，
 使适配器无需自己声明凭据注入即可读取命名凭据。
@@ -143,3 +143,10 @@
 - [ADR 0001](0001-no-llm-orchestrator.md)：为什么不设 LLM 编排智能体
 - [ADR 0002](0002-deterministic-flow-spec.md)：固定工作流的封闭跳转表与失败归因词表
 - [CONTEXT.md](../CONTEXT.md)：术语表
+
+
+### 0.1.5 补充核验
+
+新版增加 `permissionPresets` 注入。核对过 0.4.0-rc.2 的宿主实现。由 `ctx.permissionPresets.defaultPreset` 获取未来会话默认值，用 `resolve(name)` 取得沙箱和审批方式。Webhook 的 `src/session.ts` 要求具体预设名，原生运行时创建新会话后才设置权限。插件不调用旧会话的权限写入接口。
+
+`GET /flowboard/api/permission-default` 仅向已认证机主返回 `{name,sandbox,approval}`。机主触发时在请求头附 `x-flowboard-owner-permission: 1`，并把这三个字段原样放入 `hostPermission`。服务端核对身份及当前默认预设，过期返回 409。调度器另传登记来源定义，回环入站只读。相同提交、步骤回执和重试均沿用首次记录的范围，运行时复核当前设置。Webhook 规则只接受执行器刚投递的相同请求，匹配后即时删除，一次性凭据最长保留 30 秒。

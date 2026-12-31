@@ -2502,3 +2502,26 @@ test('loadFlows applies an override saved by the endpoint', async (t) => {
   assert.equal(loaded.flows.get(SPEC.name).steps.fix.max_runs, 5)
   assert.equal(loaded.flows.get(SPEC.name).steps.review.max_runs, 2)
 })
+
+test('loopback is never a source of elevated permissions even when it names a registered source', async () => {
+  const { ingest, call, executor } = createFixture()
+  const response = await call(ingest,fakeRequest('POST', INGEST_PATH, {
+    headers: { 'x-flowboard-token':'ingest-secret-token' },
+    body: {
+      source:'manual',kind:'manual',deliveryId:'external',subject:{kind:'run',id:'external'},
+      title:'inspect',prompt:'look',workspacePath:'/tmp/demo',permissionPreset:'workspace-write',
+      hostPermission:{name:'workspace-write'},
+    },
+  }))
+  assert.equal(response.status,202)
+  assert.equal(executor.events[0].permissionPreset,'read-only')
+  assert.equal(executor.events[0].hostPermission,undefined)
+})
+
+test('a manual trigger without an owner is capped even if a custom step asks for more', async () => {
+  const connection = fakeConnection({admit:{peer:{principal:{kind:'agent'}}}})
+  const {api,call,executor} = createFixture({connection})
+  const body = {subjectKind:'issue',subjectId:'one',prompt:'check',title:'review',workspacePath:'/tmp/demo'}
+  assert.equal((await call(api,fakeRequest('POST',API_PREFIX+'/trigger',{body}))).status,200)
+  assert.equal(executor.events[0].permissionPreset,'read-only')
+})

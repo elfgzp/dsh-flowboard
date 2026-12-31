@@ -71,6 +71,7 @@ import {
 } from './engine.js'
 import { validateAttachmentPaths } from './receipt.js'
 import { newFlowId, newRunToken } from './store.js'
+import { permissionForFlow, stepPermission } from './permissions.js'
 import {
   AUDIT_EVENT_DEDUPLICATED,
   AUDIT_EVENT_RECEIVED,
@@ -393,7 +394,8 @@ export function translateReceipt(raw) {
  * ```
  *
  * @param {object} deps - the live dependencies
- * @param {object} [deps.ctx] - the plugin context (used for `webhookRuntime` and the logger)
+ * @param {object} [deps.ctx] - the plugin context for webhook, permission presets and logging
+ * @param {object[]} [deps.hostPermissionSources] - owner-configured scheduler rules
  * @param {{ update: (mutate: (state: object) => unknown) => Promise<void>, state: object }} deps.store - the open store
  * @param {{ append: (line: object) => Promise<boolean> }} deps.audit - the open audit trail
  * @param {Map<string, object> | Record<string, object>} deps.flows - the loaded flow specs, keyed by flow name
@@ -839,10 +841,7 @@ export function createExecutor(deps = {}) {
       readString(definition?.agent_preset) ??
       readString(flow.agentPreset) ??
       DEFAULT_AGENT_PRESET
-    const permissionPreset =
-      readString(definition?.permission_preset) ??
-      readString(flow.permissionPreset) ??
-      DEFAULT_PERMISSION_PRESET
+    const preset = readString(definition?.permission_preset)
     const timeoutMs = timeoutToMs(definition?.timeout) ?? timeoutToMs(DEFAULT_TIMEOUT)
 
     // The model selection is closed and optional. A step definition that
@@ -880,6 +879,7 @@ export function createExecutor(deps = {}) {
       return { started: false, errorCause: 'runner', detail }
     }
 
+    const permissionPreset = stepPermission(ctx, deps.hostPermissionSources, flow, preset, workspacePath, DEFAULT_PERMISSION_PRESET)
     const delivery = {
       kind: EXECUTOR_KIND,
       source: readString(flow.source) ?? EXECUTOR_SOURCE,
@@ -949,9 +949,10 @@ export function createExecutor(deps = {}) {
    * throw: a bad event must not take the route layer down.
    *
    * @param {object} event - the normalized detection event
+   * @param {object} [admission] - owner or scheduler context, separate from inbound JSON
    * @returns {Promise<{ status: 'started' | 'merged' | 'ignored', flowId?: string | null, step?: string | null, runToken?: string | null, reason?: string, detail?: string }>} the outcome
    */
-  async function handleEvent(event) {
+  async function handleEvent(event, admission = {}) {
     if (!isPlainObject(event)) {
       await auditRecord({ event: 'event.ignored', ...toAuditRecord({}) }, {
         detail: 'event is not an object',
@@ -994,7 +995,8 @@ export function createExecutor(deps = {}) {
     // ④ The event is accepted.
     await auditRecord(auditEventReceived(event), { detail: 'event accepted' })
 
-    // ⑤ The flow is opened.
+    // ⑤ The flow is opened. Never accept a grant from event fields.
+    const hostPermission = permissionForFlow(ctx, deps.hostPermissionSources, event, admission)
     const flowId = newFlowId()
     const ts = now()
     const subject = isPlainObject(event.subject) ? { ...event.subject } : { kind: '', id: '' }
@@ -1012,6 +1014,7 @@ export function createExecutor(deps = {}) {
       workspacePath: readString(event.workspacePath) ?? null,
       agentPreset: readString(event.agentPreset) ?? null,
       permissionPreset: readString(event.permissionPreset) ?? null,
+      ...(hostPermission ? { hostPermission } : {}),
       model: readModel(event.model) ?? null,
       errorCause: null,
       failureKind: null,

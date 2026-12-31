@@ -28,6 +28,30 @@
 4. 打开「运行中」，用流程 ID 核对当前步骤和轮次。进入对应的 DSH 原生会话，检查工具是否返回了有效回执。短任务可能已离开运行列表，可通过事件记录回查。
 5. 核对回执的结论和流程状态。已处理的失败回执也可能让流程结束。验收时应检查回执结论，不能只看 `done`。
 
+### 选择新流程的权限
+
+DSH 的默认预设决定新会话的沙箱和审批方式。在「来源 → 手动触发」查看预设名、沙箱和审批策略。确认工作目录、输入及权限范围后，机主可以勾选「本次新流程使用 DSH 默认权限」。提交后勾选自动清除。同一任务合并进旧流程时保留旧权限。若要调整已有会话，请在 DSH 原会话中按宿主规则处理。
+
+内置的 `verify-loop`、`review-loop` 和 `delivery-pipeline` 使用 `permission_preset: "owner-choice"`。这个标记只供流程引擎识别，没有机主选择时按只读处理。来源或步骤显式指定 `read-only` 时一直只读，其他固定步骤预设保留原规则。若某一步必须始终只读，可保存步骤覆盖，例如 `{"steps":{"check":{"permission_preset":"read-only"}}}`。升级时保留已有覆盖和任务账本。
+
+机主可在宿主现有 `flowboard` 插件的 `config` 下添加 `hostPermissionSources`，为可信的自动来源选择继承。逐项填写已保存的来源标识、种类、目标、流程与工作区。来源本身须明确填写工作流并留空权限预设。HTTP 轮询的目标用完整 URL，目录监听的目标用解析后的绝对目录。每个来源标识只能登记一次。以下为示例。
+
+```yaml
+hostPermissionSources:
+  - id: docs-check
+    kind: fs-watch
+    target: /project/example/inbox
+    workflow: verify-loop
+    workspacePath: /project/example
+  - id: qa-check
+    kind: http-poll
+    target: https://example.test/checks
+    workflow: review-loop
+    workspacePath: /project/example
+```
+
+**只登记机主信任的输入。** 登记后每条新流程都按当时的 DSH 默认预设启动，可能具有写入能力。移除对应项并由宿主重载设置可停用继承。未登记的轮询、目录监听、回环请求和外部回调都不能通过事件字段申请继承。宿主默认预设、沙箱或审批方式发生变化、来源授权被撤销、步骤切换工作目录时，可选步骤按只读处理。宿主需提供实际可用的 `read-only` 预设。撤销不会中断已在运行的会话。
+
 ## 3. 自动来源
 
 「来源」提供手动触发和本机回环入口，也可以新建 HTTP 轮询或目录监听。先用「测试」检查配置和预览，测试本身不会创建执行会话。示例完整字段见 [来源配置](../README.md#来源配置)。

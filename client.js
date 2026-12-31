@@ -220,6 +220,10 @@ window.__ModuleLoader__.load({
         'trigger.prompt': '提示词',
         'trigger.workflow': '工作流',
         'trigger.workflowDefault': '（默认工作流）',
+        'trigger.permission': '本次新流程使用 DSH 默认权限 {name}（沙箱 {sandbox}，审批 {approval}）',
+        'trigger.scope': '内置模板默认只读。勾选后只影响本次新流程中可选的步骤。明确指定权限的步骤及已有会话保持原设置。',
+        'trigger.unavailable': '未能核对机主默认权限。内置模板保持只读。',
+        'workflow.choice': '默认只读，允许机主选择 DSH 默认权限',
         'trigger.workspacePath': '工作目录',
         'trigger.submit': '触发',
         'trigger.submitting': '触发中…',
@@ -433,6 +437,10 @@ window.__ModuleLoader__.load({
         'trigger.prompt': 'Prompt',
         'trigger.workflow': 'Workflow',
         'trigger.workflowDefault': '(default workflow)',
+        'trigger.permission': 'Use the DSH default for this new flow · {name} (sandbox {sandbox}, approval {approval})',
+        'trigger.scope': 'Built-in templates default to read-only. This choice applies only to eligible steps in this new flow. Explicit step permissions and existing sessions stay unchanged.',
+        'trigger.unavailable': 'Owner default unavailable. Built-in templates remain read-only.',
+        'workflow.choice': 'Read-only by default, with an owner option to use the DSH default',
         'trigger.workspacePath': 'Workspace path',
         'trigger.submit': 'Trigger',
         'trigger.submitting': 'Triggering…',
@@ -966,6 +974,7 @@ window.__ModuleLoader__.load({
       const init = { method, headers }
       if (settings.body !== undefined) {
         headers['content-type'] = 'application/json'
+        if (path === '/trigger' && settings.body?.hostPermission) headers['x-flowboard-owner-permission'] = '1'
         init.body = JSON.stringify(settings.body)
       }
       const response = await fetch(apiUrl(path, settings.query), init)
@@ -2026,6 +2035,16 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = React.useState(false)
       const [notice, setNotice] = React.useState('')
       const [failed, setFailed] = React.useState(false)
+      const [hostPermission, setHostPermission] = React.useState(null)
+      const [inherit, setInherit] = React.useState(false)
+      React.useEffect(() => {
+        if (busy) return
+        let mounted = true
+        apiGet('/permission-default').then(value => {
+          if (mounted && value?.name && value.sandbox && value.approval) setHostPermission(value)
+        }).catch(() => { if (mounted) setHostPermission(null) })
+        return () => { mounted = false }
+      }, [busy])
       const [form, setForm] = React.useState({
         subjectKind: '',
         subjectId: '',
@@ -2058,7 +2077,9 @@ window.__ModuleLoader__.load({
         setNotice('')
         setFailed(false)
         try {
+          setInherit(false)
           const payload = await apiPost('/trigger', {
+            ...(inherit && hostPermission ? { hostPermission } : {}),
             subjectKind: form.subjectKind,
             subjectId: form.subjectId,
             title: form.title,
@@ -2297,6 +2318,14 @@ window.__ModuleLoader__.load({
           ),
           field('prompt', 'trigger.prompt', 'trigger.placeholder.prompt'),
           field('workspacePath', 'trigger.workspacePath', 'trigger.placeholder.path'),
+          hostPermission ? h('label', { style: { ...S.row, flexWrap: 'nowrap', alignItems: 'flex-start', cursor: 'pointer' } },
+            h('input', {
+              type: 'checkbox', name: 'hostPermission', checked: inherit, disabled: busy,
+              onChange: event => setInherit(event.target.checked),
+            }),
+            h('span', { style: { minWidth: 0, overflowWrap: 'anywhere' } }, t('trigger.permission', hostPermission)),
+          ) : null,
+          h('p', { style: S.subtle }, t(hostPermission ? 'trigger.scope' : 'trigger.unavailable')),
           h(
             'div',
             { style: S.row },
@@ -2339,7 +2368,7 @@ window.__ModuleLoader__.load({
         h('span', { key: 'max_runs' }, `${t('workflow.maxRuns')}: ${typeof step.max_runs === 'number' ? step.max_runs : '-'}`),
         h('span', { key: 'timeout' }, `${t('workflow.timeout')}: ${text(step.timeout, '-')}`),
         h('span', { key: 'agent_preset' }, `${t('workflow.agentPreset')}: ${text(step.agent_preset, '-')}`),
-        h('span', { key: 'permission_preset' }, `${t('workflow.permissionPreset')}: ${text(step.permission_preset, '-')}`),
+        h('span', { key: 'permission_preset' }, `${t('workflow.permissionPreset')}: ${step.permission_preset === 'owner-choice' ? t('workflow.choice') : text(step.permission_preset, '-')}`),
       ]
       if (step.once === true) parts.push(h('span', { key: 'once' }, t('workflow.once')))
       return h(

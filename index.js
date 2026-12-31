@@ -51,6 +51,7 @@ import { probeFsWatch } from './src/lib/fs-watch.js'
 import { probeHttpPoll } from './src/lib/http-poll.js'
 import { FLOWBOARD_DIR, flowboardPaths, resolveDshHome } from './src/lib/paths.js'
 import { createReportTool } from './src/lib/receipt.js'
+import { bindDeliveries } from './src/lib/permissions.js'
 import { createRoutes } from './src/lib/routes.js'
 import { createScheduler } from './src/lib/scheduler.js'
 import { registerSkillProvider } from './src/lib/skill.js'
@@ -80,6 +81,7 @@ export const provide = 'flowboardSources'
  */
 export const inject = [
   'webhookRuntime',
+  'permissionPresets',
   'webServer',
   'connection',
   'connection.authentication',
@@ -359,13 +361,16 @@ export function apply(ctx, config) {
   const sources = createDefaultSourceRegistry({ loopbackToken: ingestToken })
 
   // ⑥ The executor: the only place that opens a native session.
+  const deliveries = bindDeliveries(ctx.webhookRuntime)
+  ctx.effect(() => deliveries.close, 'flowboard: pending webhook deliveries')
   const executor = createExecutor({
     ctx,
     store,
     audit,
     flows: flows.flows,
     sources,
-    webhookRuntime: ctx.webhookRuntime,
+    webhookRuntime: deliveries,
+    hostPermissionSources: config?.hostPermissionSources,
     logger,
   })
 
@@ -389,6 +394,7 @@ export function apply(ctx, config) {
          */
         run(delivery, signal) {
           signal.throwIfAborted()
+          if (!deliveries.consume(delivery)) return null
           const event = delivery?.event
           if (!isPlainObject(event)) return null
 

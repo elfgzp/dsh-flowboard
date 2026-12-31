@@ -89,6 +89,7 @@ import {
   checkLoopbackAndToken,
   tryNormalizeEvent,
 } from './sources.js'
+import { hostDefault, matchesDefault } from './permissions.js'
 import { redactSecretKeys } from './http-poll.js'
 import { sourceKindRegistry } from './source-kinds.js'
 import { auditSecretValues } from './audit.js'
@@ -1843,7 +1844,19 @@ export function createRoutes(deps = {}) {
    * @param {object} body - the request body
    * @returns {Promise<void>} resolves once the response is written
    */
-  async function trigger(response, body) {
+  async function trigger(response, body, peer, request) {
+    let hostPermission
+    if (Object.hasOwn(body, 'hostPermission')) {
+      if (!isOwnerPeer(peer) || request.headers?.['x-flowboard-owner-permission'] !== '1') {
+        respondError(response, 403, 'forbidden', 'only the owner can select the host default')
+        return
+      }
+      hostPermission = hostDefault(deps.ctx)
+      if (!matchesDefault(hostPermission, body.hostPermission) || Object.hasOwn(body, 'permissionPreset')) {
+        respondError(response, 409, 'permission_changed', 'confirm the current host default again')
+        return
+      }
+    }
     const subjectKind = readString(body.subjectKind)
     const subjectId = readString(body.subjectId)
     const title = readString(body.title)
@@ -1859,6 +1872,7 @@ export function createRoutes(deps = {}) {
       prompt: prompt ?? '',
       workspacePath: workspacePath ?? '',
     }
+    if (!isOwnerPeer(peer) || body.permissionPreset === 'read-only') payload.permissionPreset = 'read-only'
     if (workflow !== undefined) payload.workflow = workflow
     if (model !== undefined) payload.model = model
 
@@ -1879,7 +1893,7 @@ export function createRoutes(deps = {}) {
       return
     }
 
-    const outcome = await executor.handleEvent(ingested.event)
+    const outcome = await executor.handleEvent(ingested.event, { hostPermission })
     // The run token binds a native session to a step inside the host. It is
     // not part of the panel's answer.
     const { runToken: _runToken, ...rest } = isPlainObject(outcome) ? outcome : {}
@@ -1928,6 +1942,15 @@ export function createRoutes(deps = {}) {
     }
 
     const head = segments[0]
+
+    if (head === 'permission-default' && segments.length === 1) {
+      drainRequest(request)
+      if (method !== 'GET') return methodNotAllowed(response, 'GET')
+      if (!isOwnerPeer(peer)) return respondError(response, 403, 'forbidden', 'owner access required')
+      const current = hostDefault(deps.ctx)
+      if (!current) return respondError(response, 409, 'permission_unavailable', 'no resolved host default')
+      return respondOk(response, current)
+    }
 
     if (head === 'source-kinds' && segments.length === 1) {
       drainRequest(request)
@@ -2133,7 +2156,7 @@ export function createRoutes(deps = {}) {
         respondError(response, body.status, body.code, body.message)
         return
       }
-      await trigger(response, body.value)
+      await trigger(response, body.value, peer, request)
       return
     }
 
@@ -2198,9 +2221,11 @@ export function createRoutes(deps = {}) {
       return
     }
 
-    const outcome = await executor.handleEvent(normalized.event)
+    // The ingress token authenticates a notification, never a permission grant.
+    const event = Object.freeze({ ...normalized.event, permissionPreset: 'read-only' })
+    const outcome = await executor.handleEvent(event)
     const { runToken: _runToken, ...rest } = isPlainObject(outcome) ? outcome : {}
-    respondOk(response, { accepted: true, event: { ...normalized.event }, outcome: rest }, 202)
+    respondOk(response, { accepted: true, event: { ...event }, outcome: rest }, 202)
   }
 
   /* ---------------------------------------------------------------------- *

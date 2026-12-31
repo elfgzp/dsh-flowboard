@@ -15,7 +15,7 @@
       "once": false,
       "timeout": "30m",
       "agent_preset": "standard",
-      "permission_preset": "read-only",
+      "permission_preset": "owner-choice",
       "workspace_path": null
     },
     "repair": {
@@ -31,7 +31,7 @@
       "once": false,
       "timeout": "30m",
       "agent_preset": "standard",
-      "permission_preset": "read-only",
+      "permission_preset": "owner-choice",
       "workspace_path": null
     }
   }

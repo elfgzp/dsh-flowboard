@@ -74,6 +74,10 @@ curl -X POST http://127.0.0.1:<port>/flowboard/ingest \
 `ingestToken` 在插件配置的 `ingestToken` 字段或 `FLOWBOARD_INGEST_TOKEN` 环境变量中设置；
 未配置时运行时随机生成（不落盘、不进日志）。本机回环 socket + token 双栅栏。
 
+## 新流程的权限
+
+内置步骤默认只读。机主可以在「来源 → 手动触发」中核对并选择本次使用 DSH 默认权限。要让指定调度来源继承，在宿主插件配置中逐个登记 [允许继承的来源](docs/USER-GUIDE.md#选择新流程的权限)。明确只读的来源和步骤保持只读。升级不会调整已有会话。
+
 ## 来源配置
 
 内置两个通用来源（`manual` 面板手动触发、`loopback-webhook` 本机回环 ingress）之外，
