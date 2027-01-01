@@ -405,6 +405,8 @@ test('a polled event opens a flow through the assembly', async (t) => {
     assert.equal(deliveries[0].event.subjectId, 'T-1')
     assert.equal(deliveries[0].event.stepId, 'review')
     assert.ok(deliveries[0].metadata.flowboard.flowId)
+    assert.equal(deliveries[0].metadata.flowboard.runToken, deliveries[0].deliveryId)
+    assert.equal(deliveries[0].metadata.flowboard.flowId, deliveries[0].event.flowId)
 
     // The audit trail says the event was received — by the executor, not
     // by the scheduler.

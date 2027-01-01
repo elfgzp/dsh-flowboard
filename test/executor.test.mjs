@@ -1041,7 +1041,7 @@ test('the title reads like a task and keeps the run token for the binding', () =
   assert.ok(long.length <= 80 + 3 + 80 + 3 + 19)
 })
 
-test('the webhook rule forwards the association fields as session metadata', () => {
+test('a complete delivery yields one association object and an incomplete one yields none', () => {
   const metadata = readSessionMetadata({
     kind: 'dsh-flowboard',
     event: {
@@ -1049,6 +1049,11 @@ test('the webhook rule forwards the association fields as session metadata', () 
       subjectId: 'T-1',
       stepId: 'review',
       runToken: 'fb-0123456789abcdef',
+      workspacePath: '/tmp/flowboard-workspace',
+      title: 'a readable task · review · fb-0123456789abcdef',
+      prompt: 'step body\n\nflowboard-run: fb-0123456789abcdef',
+      agentPreset: 'standard',
+      permissionPreset: 'read-only',
     },
   })
   assert.deepEqual(metadata, {
