@@ -119,7 +119,7 @@ Delivery 的 merge key 是 `${subjectKind}:${subjectId}:${errorCause}`——
 - `runToken`：绑定这次执行与它那条原生会话的令牌（[ADR 0004](0004-receipt-token-binding.md)），
   它是**面板明确要的那一次步骤执行的令牌**，所以回显在这里是允许的；
 - `sessionId`：派发刚发生时通常还是 `null`——会话是宿主随后建的，
-  它的 id 由标题里的 run token 反查绑定。
+  它的 id 由标题尾段的 run token 反查绑定；稳定关联字段另存于账本。
 
 ### 8. 为什么 `abandoned` 不可重试
 

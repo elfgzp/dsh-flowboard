@@ -23,13 +23,17 @@
 ### 1. 一次步骤执行 = 一个 `runToken`
 
 执行器在派发每步之前生成 `fb-<16 hex>` 形式的 `runToken`，写进账本的 `pendingRuns`，
-并把 `flowboard-run: <token>` 追加到该步提示词尾部。令牌同时写进原生会话标题：
+并把 `flowboard-run: <token>` 追加到该步提示词尾部。令牌同时写进原生会话标题尾段：
 
 ```
-[flow] <subject.id> · <step> · <runToken>
+<可读任务> · <节点语义> · <runToken>
 ```
 
-标题由宿主在创建会话时写入，不依赖模型行为。
+标题由宿主在创建会话时写入，不依赖模型行为。可读任务与节点语义取自检测事件标题
+和步骤名，稳定 ID 不再只靠标题承载：`flowId`、`subjectId`、`stepId`、`runToken`
+同时作为独立关联字段随 delivery 派发，并写进账本的 flow 记录与 `pendingRuns`。
+当前宿主会忽略 `request.metadata`，所以持久关联以账本为准；旧格式
+`[flow] <subject.id> · <step> · <runToken>` 继续兼容。
 
 ### 2. 工具从会话内自证，不接受路由参数
 
@@ -43,8 +47,9 @@
 
 ### 3. 绑定与漏交回执的判定
 
-主绑定是**标题里的 run token**：监听 `session/event` 的 `session/title`，从标题解析令牌
-写回 `pendingRuns[token].sessionId`。这是宿主写下的、与模型行为无关的事实。
+主绑定是**标题尾段的 run token**：监听 `session/event` 的 `session/title`，
+从标题尾段解析令牌写回 `pendingRuns[token].sessionId`。这是宿主写下的、
+与模型行为无关的事实。
 会话内提示词令牌解析保留为辅助早绑定。
 
 回合结束（`turn/end`）时，若该会话已绑定 pendingRun 且该 pendingRun 没有回执，
@@ -54,7 +59,7 @@
 
 ## 代价
 
-- 令牌进入提示词与会话标题，会占用少量上下文与标题长度；
+- 令牌进入提示词与会话标题尾段，会占用少量上下文与标题长度；
 - 宿主 `deriveMessages()` 与 `session/title` 事件是当前版本的实现细节，宿主升级时需复核；
 - 模型仍可能不调用工具，此时按漏交回执转人工，而不会从正文猜结论。
 

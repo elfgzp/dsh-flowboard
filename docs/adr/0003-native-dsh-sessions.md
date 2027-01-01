@@ -95,20 +95,28 @@
 `credentials` 同时让 core 能向第三方来源适配器提供 `resolveCredential()` 回调，
 使适配器无需自己声明凭据注入即可读取命名凭据。
 
-### 5. 会话绑定以标题里的 run token 为准
+### 5. 会话绑定以标题尾段的 run token 为准
 
 一个 run token 属于且仅属于一次步骤执行。步骤会话的标题是
-`[flow] <subject> · <step> · <runToken>`，所以**带着某个 token 的标题就是那次执行的
-会话**。这条绑定不依赖提示词是否被准入、不依赖模型是否作答、不依赖任何监听器的
-触发顺序。
+`<可读任务> · <节点语义> · <runToken>`：前两段取自检测事件的可读标题与步骤名
+（清洗、限长，缺失时回退），最后一段仍是 `runToken`。所以**带着某个 token 的
+标题就是那次执行的会话**。这条绑定不依赖提示词是否被准入、不依赖模型是否作答、
+不依赖任何监听器的触发顺序，是当前宿主的主绑定。
 
-- **主绑定 = 标题**：监听 `session/event` 的 `session/title`，从标题解析 token，
+- **主绑定 = 标题**：监听 `session/event` 的 `session/title`，从标题尾段解析 token，
   写入 `pendingRuns[token].sessionId`。
 - **辅助绑定 = 提示词**：监听 `session/event` 的 `user/message`，从提示词尾部的
   `flowboard-run: <token>` 标记解析 token。best-effort，失败不影响正确性——
   工具自己在首次成功调用时也会绑定 token。
 
 辅助绑定只是加速：主绑定已经在同一时刻给出同样的事实。
+
+`flowId`、`subjectId`、`stepId`、`runToken` 同时作为**独立关联字段**随 delivery 派发
+（`event` 同级字段与 `metadata.flowboard`），并写进账本的 flow 记录与
+`pendingRuns`。当前宿主创建会话时只消费固定字段，会忽略 `request.metadata`，
+因此持久关联以账本为准，不从标题或 metadata 反推路由。旧标题
+`[flow] <subject> · <step> · <runToken>` 继续兼容：尾段 token 的解析规则不变，
+已用旧格式打开的会话仍可绑定。
 
 ### 6. 漏交回执的判定口径
 

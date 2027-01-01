@@ -399,7 +399,7 @@ test('a polled event opens a flow through the assembly', async (t) => {
     assert.equal(deliveries[0].source, 'poll-1', 'the delivery names the source')
     assert.equal(deliveries[0].kind, 'dsh-flowboard', 'the delivery carries the plugin kind')
     // The title reads like the task, and the token tail keeps the primary
-    // title-based binding working.
+    // title-tail binding working.
     assert.match(deliveries[0].event.title, /^Build server · review · fb-[0-9a-f]{16}$/)
     // The stable ids are independent association fields.
     assert.equal(deliveries[0].event.subjectId, 'T-1')

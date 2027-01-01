@@ -2,7 +2,7 @@
  * dsh-flowboard — integration tests (P1-9).
  *
  * These tests cover the seams that only exist once the layers are wired
- * together: the title-based session binding, the missing-receipt
+ * together: the title-tail session binding, the missing-receipt
  * detection, the Delivery ledger, and the model passthrough. Each one is
  * a real transaction over the real store and the real audit trail, so a
  * regression in one layer shows up here rather than only on a live host.
@@ -157,7 +157,7 @@ function createFixture() {
 }
 
 /* -------------------------------------------------------------------------- *
- * The title-based session binding
+ * The title-tail session binding
  * -------------------------------------------------------------------------- */
 
 test('the session title binds the run token to its session', async () => {
