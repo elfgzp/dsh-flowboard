@@ -26,6 +26,7 @@ import {
   buildSessionTitle,
   buildStepPrompt,
   createExecutor,
+  readSessionMetadata,
   translateReceipt,
 } from '../src/lib/executor.js'
 import { openStore } from '../src/lib/store.js'
@@ -240,7 +241,22 @@ test('one event opens one flow and dispatches one native session', async () => {
   assert.equal(delivery.event.workspacePath, WORKSPACE)
   assert.equal(delivery.event.agentPreset, DEFAULT_AGENT_PRESET)
   assert.equal(delivery.event.permissionPreset, DEFAULT_PERMISSION_PRESET)
-  assert.equal(delivery.event.title, `[flow] T-1 · review · ${result.runToken}`)
+  assert.equal(delivery.event.title, `please look at this · review · ${result.runToken}`)
+
+  // The stable ids live in their own association fields, never only in the
+  // human-facing title.
+  assert.deepEqual(readSessionMetadata(delivery), {
+    flowboard: {
+      flowId: result.flowId,
+      subjectId: 'T-1',
+      stepId: 'review',
+      runToken: result.runToken,
+    },
+  })
+
+  // The token stays in the prompt: the receipt tool and the auxiliary
+  // binding read it from there, not from the title.
+  assert.equal(delivery.deliveryId, result.runToken)
 
   // The prompt is the step body plus the fixed tail, and the tail ends
   // with the run token.
@@ -413,7 +429,7 @@ test('a passed receipt advances to the next step and dispatches again', async ()
   // A second session was opened for the next step.
   assert.equal(runtime.deliveries.length, 2)
   const second = runtime.deliveries[1]
-  assert.ok(second.event.title.startsWith('[flow] T-1 · fix · '))
+  assert.ok(second.event.title.startsWith('please look at this · fix · '))
   assert.ok(second.event.prompt.startsWith('fix body'))
   assert.ok(second.event.prompt.includes('flowboard-run: '))
 
@@ -1004,11 +1020,49 @@ test('the prompt tail ends with the run token', () => {
   assert.ok(prompt.endsWith('flowboard-run: fb-0123456789abcdef'))
 })
 
-test('the title carries the subject, the step and the run token', () => {
+test('the title reads like a task and keeps the run token for the binding', () => {
   assert.equal(
-    buildSessionTitle('T-1', 'review', 'fb-0123456789abcdef'),
-    '[flow] T-1 · review · fb-0123456789abcdef',
+    buildSessionTitle('please look at this', 'review', 'fb-0123456789abcdef'),
+    'please look at this · review · fb-0123456789abcdef',
   )
+
+  // No title or step name: a readable fallback still names the work.
+  assert.equal(
+    buildSessionTitle('', '', 'fb-0123456789abcdef'),
+    'Flowboard step · fb-0123456789abcdef',
+  )
+
+  // The readable part is bounded and stripped of control characters, so a
+  // detection source cannot turn the title into a payload.
+  const long = buildSessionTitle('x'.repeat(300), 'a\nb', 'fb-0123456789abcdef')
+  assert.ok(long.startsWith('x'.repeat(80)))
+  assert.ok(long.endsWith(' · fb-0123456789abcdef'))
+  assert.equal(long.includes('\n'), false)
+  assert.ok(long.length <= 80 + 3 + 80 + 3 + 19)
+})
+
+test('the webhook rule forwards the association fields as session metadata', () => {
+  const metadata = readSessionMetadata({
+    kind: 'dsh-flowboard',
+    event: {
+      flowId: 'dev-11111111111111111111111111111111',
+      subjectId: 'T-1',
+      stepId: 'review',
+      runToken: 'fb-0123456789abcdef',
+    },
+  })
+  assert.deepEqual(metadata, {
+    flowboard: {
+      flowId: 'dev-11111111111111111111111111111111',
+      subjectId: 'T-1',
+      stepId: 'review',
+      runToken: 'fb-0123456789abcdef',
+    },
+  })
+
+  // An incomplete delivery carries no association object at all.
+  assert.equal(readSessionMetadata({ event: { flowId: 'dev-1' } }), undefined)
+  assert.equal(readSessionMetadata(null), undefined)
 })
 
 test('a receipt is translated into the engine spelling', () => {

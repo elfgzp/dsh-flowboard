@@ -163,10 +163,20 @@ export const DEFAULT_TIMEOUT = '30m'
 /**
  * The run token inside a step's session title.
  *
- * The title is `[flow] <subject> · <step> · <runToken>`, and the token is
+ * The title is a readable `<task> · <step> · <runToken>`, and the token is
  * the last segment. The token charset is the one `newRunToken()` mints.
+ * Stable ids live in the session's association fields, never only here.
  */
 export const RUN_TOKEN_IN_TITLE = /·\s*([a-z0-9-]{8,64})$/i
+
+/** Namespace of the session association fields this plugin owns. */
+export const SESSION_METADATA_KEY = 'flowboard'
+
+/** Largest length of one readable title fragment, in characters. */
+const MAX_TITLE_FRAGMENT = 80
+
+/** Title used when neither the event nor the step supplies readable text. */
+const FALLBACK_TITLE = 'Flowboard step'
 
 /**
  * The workflow used when an event names none.
@@ -322,15 +332,66 @@ export function buildStepPrompt(body, token) {
 }
 
 /**
+ * Make one readable title fragment safe to display.
+ *
+ * Whitespace collapses, control characters are dropped, and the fragment is
+ * bounded. The `·` separator is removed so a title can only ever have the
+ * token as its last segment.
+ *
+ * @param {unknown} value - candidate fragment
+ * @returns {string} the cleaned fragment, or '' when there is none
+ */
+function titleFragment(value) {
+  if (typeof value !== 'string') return ''
+  return value
+    .replace(/[\u0000-\u001f\u007f·]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_TITLE_FRAGMENT)
+    .trim()
+}
+
+/**
  * Build the native session title of one step execution.
  *
- * @param {string} subjectId - the subject id
- * @param {string} step - the step name
+ * The title reads like the work a person submitted (`<task> · <step>`),
+ * followed by the run token as its last segment. The token tail keeps the
+ * primary session binding working — including for sessions already opened
+ * under the earlier `[flow] <subject> · <step> · <token>` shape — while the
+ * stable ids are carried independently in the delivery's association fields.
+ *
+ * @param {unknown} subject - the readable event title, or a subject id as fallback
+ * @param {unknown} step - the step name
  * @param {string} token - the run token
  * @returns {string} the title
  */
-export function buildSessionTitle(subjectId, step, token) {
-  return `[flow] ${subjectId} · ${step} · ${token}`
+export function buildSessionTitle(subject, step, token) {
+  const parts = [titleFragment(subject), titleFragment(step)].filter((part) => part !== '')
+  if (parts.length === 0) parts.push(FALLBACK_TITLE)
+  return `${parts.join(' · ')} · ${token}`
+}
+
+/**
+ * Read the association fields of one delivery, for the webhook rule.
+ *
+ * The fields are an all-or-nothing object: a delivery that names only some
+ * of the four stable ids carries no association at all, so no consumer can
+ * mistake a partial association for a complete one.
+ *
+ * @param {unknown} delivery - the verified delivery
+ * @returns {{ flowboard: { flowId: string, subjectId: string, stepId: string, runToken: string } } | undefined} the metadata, or undefined
+ */
+export function readSessionMetadata(delivery) {
+  if (!isPlainObject(delivery) || !isPlainObject(delivery.event)) return undefined
+  const event = delivery.event
+  const flowId = readString(event.flowId)
+  const subjectId = readString(event.subjectId)
+  const stepId = readString(event.stepId)
+  const runToken = readString(event.runToken)
+  if (flowId === undefined || subjectId === undefined || stepId === undefined || runToken === undefined) {
+    return undefined
+  }
+  return { [SESSION_METADATA_KEY]: { flowId, subjectId, stepId, runToken } }
 }
 
 /* -------------------------------------------------------------------------- *
@@ -836,7 +897,17 @@ export function createExecutor(deps = {}) {
 
     const token = newRunToken()
     const prompt = buildStepPrompt(body, token)
-    const title = buildSessionTitle(flow.subject?.id ?? flowId, stepName, token)
+    // The event's readable title names the task; when it is missing, the
+    // subject id is still better than an empty fragment.
+    const title = buildSessionTitle(flow.title ?? flow.subject?.id ?? flowId, stepName, token)
+    const metadata = {
+      [SESSION_METADATA_KEY]: {
+        flowId,
+        subjectId: readString(flow.subject?.id) ?? '',
+        stepId: stepName,
+        runToken: token,
+      },
+    }
     const agentPreset =
       readString(definition?.agent_preset) ??
       readString(flow.agentPreset) ??
@@ -858,6 +929,7 @@ export function createExecutor(deps = {}) {
         step: stepName,
         round: flow.round ?? 1,
         sessionId,
+        subjectId: metadata[SESSION_METADATA_KEY].subjectId,
         claimedAt: null,
         startedAt: ts,
         timeoutMs,
@@ -888,10 +960,15 @@ export function createExecutor(deps = {}) {
         workspacePath,
         title,
         prompt,
+        flowId,
+        subjectId: metadata[SESSION_METADATA_KEY].subjectId,
+        stepId: stepName,
+        runToken: token,
         agentPreset,
         permissionPreset,
         ...(model === undefined ? {} : { model }),
       },
+      metadata,
       receivedAt: ts,
     }
 
@@ -1004,6 +1081,7 @@ export function createExecutor(deps = {}) {
     const flow = {
       id: flowId,
       subject,
+      title: readString(event.title) ?? null,
       dedupeKey: merge.dedupeKey,
       source: readString(event.source) ?? null,
       workflow: spec.name,
@@ -1865,11 +1943,14 @@ export function createExecutor(deps = {}) {
   /**
    * Bind a run token to the session that carries it in its title.
    *
-   * The step's title is `[flow] <subject> · <step> · <runToken>`, and the
-   * token is unique per run. The title is therefore a fact about exactly
-   * one run, and a session whose title carries a token *is* the session
-   * that runs that step. This binding does not depend on the prompt being
-   * admitted, on the model answering, or on the early listener having run.
+   * The title ends in `· <runToken>`, and the token is unique per run. The
+   * title is therefore a fact about exactly one run, and a session whose
+   * title carries a token *is* the session that runs that step. This binding
+   * does not depend on the prompt being admitted, on the model answering,
+   * or on the early listener having run.
+   *
+   * The stable ids the panel and the ledger need live in `pendingRuns` and
+   * in the delivery metadata, so a readable title never has to carry them.
    *
    * @param {unknown} title - the session title
    * @param {unknown} sessionId - the session that carries the title

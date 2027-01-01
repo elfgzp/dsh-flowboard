@@ -45,7 +45,7 @@ import path from 'node:path'
 import { openAudit } from './src/lib/audit.js'
 import { bindFromSessionEvent } from './src/lib/bindings.js'
 import { createConfigTool } from './src/lib/config-tool.js'
-import { createExecutor, EXECUTOR_KIND } from './src/lib/executor.js'
+import { createExecutor, EXECUTOR_KIND, readSessionMetadata } from './src/lib/executor.js'
 import { createFlowOverrideStore, createFlowSpecStore, loadFlows } from './src/lib/flows.js'
 import { probeFsWatch } from './src/lib/fs-watch.js'
 import { probeHttpPoll } from './src/lib/http-poll.js'
@@ -410,6 +410,11 @@ export function apply(ctx, config) {
             agentPreset: readString(event.agentPreset) ?? 'standard',
             permissionPreset: readString(event.permissionPreset) ?? 'read-only',
           }
+          // The stable ids are independent association fields, never recovered
+          // by parsing the title. The current host ignores this optional
+          // field on the Session request, so the durable copy is the ledger's.
+          const metadata = readSessionMetadata(delivery)
+          if (metadata !== undefined) request.metadata = metadata
           // The model selection is optional and closed: without one the
           // session uses the host's current default.
           const model = event.model
@@ -618,13 +623,15 @@ export function apply(ctx, config) {
   //     A missing SKILL.md only omits the catalog entry, never the plugin.
   registerSkillProvider(ctx, { logger })
 
-  // ⑫ The session binding. Two facts bind a run token to its session:
+  // ⑫ The session binding. Facts that bind a run token to its session:
   //
-  //  - the **title**: the step's title is `[flow] <subject> · <step> ·
-  //    <runToken>`, and the token belongs to exactly one run, so a session
-  //    whose title carries it *is* that run's session. This is the primary
-  //    binding: it needs neither the prompt to be admitted nor the model
-  //    to answer.
+  //  - the **title**: the step's title ends in `· <runToken>`, and the token
+  //    belongs to exactly one run, so a session whose title carries it *is*
+  //    that run's session. This is the primary binding: it needs neither the
+  //    prompt to be admitted nor the model to answer.
+  //  - the **metadata**: the delivery carries `flowId`, `subjectId`,
+  //    `stepId` and `runToken` as independent association fields, so the
+  //    readable title never has to hold the stable ids.
   //  - the **prompt**: the first user message carries the same marker, so
   //    the token is owned by its session before the model calls the tool.
   //    This is the auxiliary binding, and it is best-effort.

@@ -18,7 +18,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { buildSessionTitle, createExecutor } from '../src/lib/executor.js'
+import { buildSessionTitle, createExecutor, readSessionMetadata } from '../src/lib/executor.js'
 import { openStore } from '../src/lib/store.js'
 import { normalizeEvent } from '../src/lib/sources.js'
 
@@ -184,6 +184,70 @@ test('a title that carries no token binds nothing', async () => {
 
   assert.equal(await executor.bindFromTitle('an ordinary session title', 'session-abc'), null)
   assert.equal(await executor.bindFromTitle('[flow] T-1 · review · fb-notatoken', 'session-abc'), null)
+})
+
+test('a human-readable title still binds its run token', async () => {
+  const { store, runtime, executor } = createFixture()
+
+  const started = await executor.handleEvent(makeEvent())
+  const token = started.runToken
+  const delivery = runtime.deliveries[0]
+
+  // The title names the task the person actually submitted, not the ids.
+  assert.equal(delivery.event.title, `please look at this · review · ${token}`)
+  assert.equal(delivery.event.title.includes(started.flowId), false)
+
+  // The ids are independently associated, so no routing fact depends on
+  // parsing the title.
+  assert.deepEqual(readSessionMetadata(delivery), {
+    flowboard: {
+      flowId: started.flowId,
+      subjectId: 'T-1',
+      stepId: 'review',
+      runToken: token,
+    },
+  })
+
+  // The primary title binding still resolves the run from its token tail.
+  const bound = await executor.bindFromTitle(delivery.event.title, 'session-abc')
+  assert.deepEqual(bound, { token, sessionId: 'session-abc' })
+  assert.equal(store.state.pendingRuns[token].sessionId, 'session-abc')
+})
+
+test('a session created before the readable title keeps its binding', async () => {
+  const { store, executor } = createFixture()
+
+  const started = await executor.handleEvent(makeEvent())
+  const token = started.runToken
+
+  // A session already running under the old title shape must still bind.
+  const legacy = `[flow] T-1 · review · ${token}`
+  const bound = await executor.bindFromTitle(legacy, 'session-legacy')
+
+  assert.deepEqual(bound, { token, sessionId: 'session-legacy' })
+  assert.equal(store.state.pendingRuns[token].sessionId, 'session-legacy')
+})
+
+test('the ledger keeps the ids of a run whose title was renamed', async () => {
+  const { store, runtime, executor } = createFixture()
+
+  const started = await executor.handleEvent(makeEvent())
+  const token = started.runToken
+  const pending = store.state.pendingRuns[token]
+
+  // A person renames the session: the title no longer carries any id.
+  assert.equal(await executor.bindFromTitle('a friendlier name', 'session-abc'), null)
+
+  // The association is independent of the title.
+  assert.equal(pending.flowId, started.flowId)
+  assert.equal(pending.step, 'review')
+  assert.equal(pending.subjectId, 'T-1')
+  assert.deepEqual(readSessionMetadata(runtime.deliveries[0]).flowboard, {
+    flowId: started.flowId,
+    subjectId: 'T-1',
+    stepId: 'review',
+    runToken: token,
+  })
 })
 
 test('a run already claimed by another session is not rebound', async () => {

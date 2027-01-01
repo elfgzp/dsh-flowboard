@@ -398,9 +398,13 @@ test('a polled event opens a flow through the assembly', async (t) => {
     assert.equal(deliveries.length, 1, 'the event opened a native session')
     assert.equal(deliveries[0].source, 'poll-1', 'the delivery names the source')
     assert.equal(deliveries[0].kind, 'dsh-flowboard', 'the delivery carries the plugin kind')
-    // The session request carries the subject in its title, the way the
-    // title-based binding expects it.
-    assert.match(deliveries[0].event.title, /^\[flow\] T-1 · review · /)
+    // The title reads like the task, and the token tail keeps the primary
+    // title-based binding working.
+    assert.match(deliveries[0].event.title, /^Build server · review · fb-[0-9a-f]{16}$/)
+    // The stable ids are independent association fields.
+    assert.equal(deliveries[0].event.subjectId, 'T-1')
+    assert.equal(deliveries[0].event.stepId, 'review')
+    assert.ok(deliveries[0].metadata.flowboard.flowId)
 
     // The audit trail says the event was received — by the executor, not
     // by the scheduler.
@@ -534,7 +538,8 @@ test('a saved workflow override changes the entry step of the next event without
     assert.equal(listed.status, 200)
     assert.equal(listed.json().data.find((view) => view.name === 'review-loop').entry, 'fix')
 
-    // The next event takes the new entry step: the session title carries it.
+    // The next event takes the new entry step, named in the readable title
+    // and in the association fields.
     const triggered = await call('POST', '/flowboard/api/trigger', {
       subjectKind: 'issue',
       subjectId: 'T-2',
@@ -545,7 +550,9 @@ test('a saved workflow override changes the entry step of the next event without
     assert.equal(triggered.status, 200, triggered.body)
     assert.equal(triggered.json().data.outcome.step, 'fix')
     assert.equal(deliveries.length, 1)
-    assert.match(deliveries[0].event.title, /^\[flow\] T-2 · fix · /)
+    assert.match(deliveries[0].event.title, /^a build failed · fix · fb-[0-9a-f]{16}$/)
+    assert.equal(deliveries[0].event.subjectId, 'T-2')
+    assert.equal(deliveries[0].event.stepId, 'fix')
   } finally {
     for (const effect of effects.splice(0)) effect.wrapped()
     fs.rmSync(home, { recursive: true, force: true })
