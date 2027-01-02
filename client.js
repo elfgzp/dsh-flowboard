@@ -2712,7 +2712,10 @@ window.__ModuleLoader__.load({
     }
 
     function runTitle(flow) {
-      return readString(flow.title) || readString(flow.subject?.id) || readString(flow.id)
+      const title=readString(flow.title)
+      if(title)return title
+      const workflow=readString(flow.workflow),step=readString(flow.currentStep)
+      return [workflow,step].filter(Boolean).join(' · ')||readString(flow.id)
     }
 
     function sessionAction(flow,props) {
