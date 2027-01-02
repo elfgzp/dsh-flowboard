@@ -589,6 +589,10 @@ export function toFlowView(record, pendingRuns) {
   const view = {
     id: readString(record?.id) ?? null,
     subject,
+    ...(() => {
+      const title = readString(record?.title)
+      return title === undefined ? {} : { title }
+    })(),
     workflow: readString(record?.workflow) ?? null,
     status: readString(record?.status) ?? null,
     currentStep: readString(record?.currentStep) ?? null,
