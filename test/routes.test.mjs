@@ -1004,6 +1004,14 @@ test('toFlowView exposes attachmentPaths, retryTarget and attempts', () => {
   assert.equal(bare.attempts, null)
 })
 
+test('toFlowView passes a readable title through to the panel', () => {
+  const title='项目发布门禁执行回执接入纯模块 / 需求澄清'
+  const view=toFlowView({id:'flow-title',title,subject:{kind:'company-owned',id:'dev-title-hash'},status:'running'})
+  assert.equal(view.title,title)
+  assert.equal(view.subject.id,'dev-title-hash')
+  for(const bad of [undefined,null,'',42])assert.equal(Object.hasOwn(toFlowView({id:'flow-bare',title:bad}),'title'),false)
+})
+
 test('GET /events carries the P9 fields and scrubs credential-shaped values', async () => {
   const name = 'FLOWBOARD_TEST_SECRET_KEY'
   const value = 'flowboard-probe-secret-value-123456'
